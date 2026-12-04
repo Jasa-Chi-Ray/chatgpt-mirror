@@ -6,7 +6,7 @@
 
 # ChatGPT Mirror — Docker 自建 ChatGPT 镜像站
 
-ChatGPT Mirror 是面向个人学习和研究的 ChatGPT 网页镜像站。本项目可以在同一个管理后台管理多个 ChatGPT 账号和号池，并按镜像站用户隔离对话、项目和 Library（资料库）文件。
+ChatGPT Mirror 是面向个人学习和研究的 ChatGPT 网页反代的镜像站。本项目可以在同一个管理后台管理多个 ChatGPT 账号和号池，并按镜像站用户隔离对话、项目和 Library（资料库）文件。
 
 **[Docker 部署教程](#使用-docker-compose-自建-chatgpt-镜像站)** · [界面截图与演示](#界面截图与演示) · [账号与号池管理](#chatgpt-账号与号池管理) · [English](./README.en.md)
 
