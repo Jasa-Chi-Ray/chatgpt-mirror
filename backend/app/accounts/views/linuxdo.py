@@ -97,7 +97,10 @@ def provider_profile(code):
 
 
 def redirect(flow=None, **params):
-    page = '/account/profile' if flow and flow.intent == 'link' else '/login'
+    page = '/login'
+    if flow and flow.intent == 'link':
+        user = flow.user
+        page = '/account/access' if user and (user.is_staff or user.is_superuser) else '/account/profile'
     response = HttpResponseRedirect('/admin/#' + page + '?' + urlencode(params))
     response['Referrer-Policy'] = 'no-referrer'
     response['Cache-Control'] = 'private, no-store'

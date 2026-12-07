@@ -3,7 +3,7 @@ import secrets
 import re
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.core import signing
 from django.utils.crypto import constant_time_compare
 from rest_framework import serializers
@@ -47,9 +47,7 @@ def login_policy(request):
         # Like account_model_policy(), an account without a configured model
         # policy uses the upstream model list. An empty allowlist with isolation
         # enabled would otherwise prevent every newly connected account chatting.
-        "model_isolation": False,
-        "model_allowed_ids": [],
-        "model_rate_limits": {},
+        **account_model_policy(user, None),
         "daily_quota": user.daily_quota, "monthly_quota": user.monthly_quota,
         "force_chat_mode": user.force_chat_mode, "hide_chat_work_toggle": user.hide_chat_work_toggle,
         "hide_library": user.hide_library, "hide_suggestions": user.hide_suggestions,
@@ -142,7 +140,10 @@ class WebLoginView(APIView):
         if pool:
             personal = req_gateway("post", "/api/web-login", json={"action": "list", "owner": get_request_subject(request), "authorization": gateway_authorization(request), "pool": False})
             connections += personal.get("connections") or []
-        response = Response({"connections": connections})
+        response = Response({
+            "connections": connections,
+            "can_connect": bool(request.user.is_staff or request.user.is_superuser or request.user.allow_personal_automation),
+        })
         response["Cache-Control"] = "private, no-store"
         response["Referrer-Policy"] = "no-referrer"
         return response
@@ -152,6 +153,13 @@ class WebLoginView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         self.ensure_user(request, data["pool"])
+        # Apply this on completion as well: an already opened auth window must
+        # not import a new identity after the administrator disables connecting.
+        # Existing identities can still activate, renew, cancel and disconnect.
+        if (data["action"] in ("start", "complete")
+                and not (request.user.is_staff or request.user.is_superuser)
+                and not request.user.allow_personal_automation):
+            raise PermissionDenied("管理员已关闭此用户的个人自动化链接")
         if data.get("proxy_node_id") and not request.user.is_staff:
             raise PermissionDenied("仅管理员可选择登录代理节点")
         binding = request.COOKIES.get(BIND_COOKIE, "")
@@ -193,45 +201,53 @@ class WebLoginView(APIView):
             preview = req_gateway("post", "/api/web-login", json={**payload, "action": "preview"})
             if preview.get("status") != "ready":
                 return Response({"status": "pending"})
-            with transaction.atomic():
-                email = str(preview.get("email") or "")
-                target_id = preview.get("target_account_id")
-                accounts = ChatgptAccount.objects.select_for_update()
-                account = accounts.filter(pk=target_id).first() if target_id else accounts.filter(chatgpt_username__iexact=email).first()
-                if target_id and account is None:
-                    raise ValidationError("原上游账号已不存在，请重新发起自动化链接")
-                if account and not request.user.is_staff and account.automation_owner_id != request.user.pk:
-                    raise PermissionDenied("该官网账号已由其他用户或管理员维护，请联系管理员处理")
-                conflict = account is not None and not target_id and (not preview.get("reconnect_id") or preview.get("reconnect_id") != account.web_identity_id)
-                if conflict:
-                    confirmation = {"owner": request.user.pk, "flow": payload["flow_token"], "account": account.pk,
-                                    "updated": account.updated_time, "version": account.web_identity_version, "identity": account.web_identity_id}
-                    try:
-                        accepted = signing.loads(data["overwrite_token"], salt="automation-overwrite", max_age=600)
-                    except signing.BadSignature:
-                        accepted = None
-                    if accepted != confirmation:
-                        return Response({"status": "overwrite_required", "email": email,
-                            "overwrite_token": signing.dumps(confirmation, salt="automation-overwrite"),
-                            "message": "检测到相同上游账号，是否覆盖其登录凭据并改为当前自动化链接？"})
-                result = req_gateway("post", "/api/web-login", json=payload)
-                if result.get("status") == "connected":
-                    credentials = result.get("credentials") or {}
-                    if account is None:
-                        import time
-                        account = ChatgptAccount(chatgpt_username=email, created_time=int(time.time()),
-                            automation_owner=None if data["pool"] else request.user)
-                    elif account.web_identity_id and account.web_identity_id != credentials.get("web_identity_id"):
-                        from app.chatgpt.account_lifecycle import disconnect_identity
-                        disconnect_identity(request, account.web_identity_id, account.automation_owner_id is None)
-                        account.web_identity_id = None
-                        account.web_identity_version = 0
-                        account.save(update_fields=["web_identity_id", "web_identity_version"])
-                    account.proxy_node_id = credentials.get("proxy_node_id")
-                    if not target_id:
-                        account.automation_owner = None if data["pool"] else request.user
-                    apply_web_credentials(account, credentials, touch_modified=True)
-                    account.save(update_fields=["proxy_node_id", "automation_owner"])
+            try:
+                with transaction.atomic():
+                    email = str(preview.get("email") or "")
+                    target_id = preview.get("target_account_id")
+                    accounts = ChatgptAccount.objects.select_for_update()
+                    account = accounts.filter(pk=target_id).first() if target_id else accounts.filter(chatgpt_username__iexact=email).first()
+                    if target_id and account is None:
+                        raise ValidationError("原上游账号已不存在，请重新发起自动化链接")
+                    if account and not request.user.is_staff and account.automation_owner_id != request.user.pk:
+                        raise PermissionDenied("该官网账号已由其他用户或管理员维护，请联系管理员处理")
+                    conflict = account is not None and not target_id and (not preview.get("reconnect_id") or preview.get("reconnect_id") != account.web_identity_id)
+                    if conflict:
+                        confirmation = {"owner": request.user.pk, "flow": payload["flow_token"], "account": account.pk,
+                                        "updated": account.updated_time, "version": account.web_identity_version, "identity": account.web_identity_id}
+                        try:
+                            accepted = signing.loads(data["overwrite_token"], salt="automation-overwrite", max_age=600)
+                        except signing.BadSignature:
+                            accepted = None
+                        if accepted != confirmation:
+                            return Response({"status": "overwrite_required", "email": email,
+                                "overwrite_token": signing.dumps(confirmation, salt="automation-overwrite"),
+                                "message": "检测到相同上游账号，是否覆盖其登录凭据并改为当前自动化链接？"})
+                    if account and account.web_identity_id:
+                        payload["previous_identity_id"] = account.web_identity_id
+                    result = req_gateway("post", "/api/web-login", json=payload)
+                    if result.get("status") == "connected":
+                        credentials = result.get("credentials") or {}
+                        if account is None:
+                            import time
+                            account = ChatgptAccount(chatgpt_username=email, created_time=int(time.time()),
+                                automation_owner=None if data["pool"] else request.user)
+                        elif account.web_identity_id and account.web_identity_id != credentials.get("web_identity_id"):
+                            # Rust retires the old identity only after a successful
+                            # acknowledgement of the new Django account/version.
+                            account.web_identity_id = None
+                            account.web_identity_version = 0
+                            account.save(update_fields=["web_identity_id", "web_identity_version"])
+                        account.proxy_node_id = credentials.get("proxy_node_id")
+                        if not target_id:
+                            account.automation_owner = None if data["pool"] else request.user
+                        apply_web_credentials(account, credentials, touch_modified=True)
+                        account.save(update_fields=["proxy_node_id", "automation_owner"])
+            except DatabaseError:
+                return Response({"status": "import_pending", "message": "官网登录已完成，账号保存暂未完成，请重试确认连接"}, status=503)
+        elif data["action"] == "status":
+            # Polls must not occupy a Django worker for the normal long upstream timeout.
+            result = req_gateway("post", "/api/web-login", json=payload, timeout=(2, 5))
         elif data["action"] == "disconnect":
             from app.chatgpt.account_lifecycle import clear_automation_credentials, delete_upstream_account
             account = ChatgptAccount.objects.filter(web_identity_id=data["id"]).first()
@@ -279,7 +295,8 @@ class WebLoginSyncView(APIView):
             account = ChatgptAccount.objects.select_for_update().filter(web_identity_id=identity_id).first()
             if account:
                 apply_web_credentials(account, data)
-        return Response({"updated": bool(account)})
+        return Response({"updated": bool(account), "web_identity_id": account.web_identity_id if account else None,
+                         "credential_version": account.web_identity_version if account else None})
 
 
 class WebLoginOwnersView(APIView):

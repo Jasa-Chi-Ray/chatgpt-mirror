@@ -48,9 +48,12 @@ def capability_aliases(user, field):
     return aliases
 
 
-def account_model_policy(user, account):
+def account_model_policy(user, account, config=None):
+    from app.accounts.views.model_policy import configuration
+    config = config or configuration()
     for item in user.model_policies or []:
-        if not isinstance(item, dict) or item.get("account_id") != account.id:
+        if not isinstance(item, dict) or not (item.get("scope") == "total" if config.mode == "total" else
+                item.get("scope") != "total" and account is not None and item.get("account_id") == account.id):
             continue
         models = [
             str(model.get("id") or "").strip().lower()
@@ -63,6 +66,8 @@ def account_model_policy(user, account):
                 "hour_limit": int(model.get("hour_limit") or model.get("hourly_limit") or 0),
                 "week_limit": int(model.get("week_limit") or 0),
                 "month_limit": int(model.get("month_limit") or 0),
+                "counter_scope": ("" if config.revision == "legacy" else
+                    f"model:{config.revision}:total" if config.mode == "total" else f"model:{config.revision}:account:{account.pk}"),
             }
             for model in item.get("models") or []
             if isinstance(model, dict)
@@ -77,8 +82,10 @@ def account_model_policy(user, account):
 
 
 def account_model_policies_by_username(user, accounts):
+    from app.accounts.views.model_policy import configuration
+    config = configuration()
     return {
-        account.chatgpt_username.lower(): account_model_policy(user, account)
+        account.chatgpt_username.lower(): account_model_policy(user, account, config)
         for account in accounts
     }
 

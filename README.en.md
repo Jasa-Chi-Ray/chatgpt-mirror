@@ -68,11 +68,11 @@ docker compose up -d
 docker compose ps
 ```
 
-By default, the mirror is at `http://SERVER_IP:40002/` and the admin dashboard is at `http://SERVER_IP:40002/admin/`. For public access, use the domain from your [HTTPS reverse proxy configuration](#https-reverse-proxy-setup-with-nginx-and-cloudflare).
+The gateway listens on `0.0.0.0:40002` by default. The example configuration is intended for public HTTPS deployments. After setting up your [reverse proxy](#https-reverse-proxy-setup-with-nginx-and-cloudflare), open the mirror through your HTTPS domain; the admin dashboard is at `/admin/`. For local or LAN testing over HTTP, enable the mode described below.
 
 ### Local and LAN access over HTTP
 
-The example configuration allows HTTP access from other devices on the local network by default.
+For local or LAN access over HTTP, enable the following settings in `.env`.
 
 ```dotenv
 BIND_ADDRESS=0.0.0.0
@@ -169,6 +169,12 @@ https://github.com/user-attachments/assets/241373b4-d7c2-47e9-b740-58020bcdcf09
 
 ![Previous ChatGPT Mirror sign-in page](./imageandvideo/登录界面.png)
 
+### Continue a conversation after switching accounts (cross-account conversation transfer)
+
+[Watch the account-switching demo](https://video-git-2.elonmusk.shop/Snapzy_Recording_2026-12-07_19-30-57.mp4)
+
+**Click the link above to watch.**
+
 ### Admin dashboard and account pools
 
 The video shows where to find accounts, account pools, logs, and access settings in the dashboard.
@@ -261,6 +267,23 @@ The project is for personal learning, research, and other non-commercial uses on
 
 ## Changelog
 
+### 2026-12
+
+- Fixed automated sign-in failures.
+- Fixed tokens appearing to expire immediately after import.
+- Fixed cases where the app became unresponsive.
+- Added an admin switch to enable or disable automated sign-in for individual users.
+- Added **an admin switch to allow or disable automated account linking for individual users**.
+- Added shared limits for specific models across accounts (**switch modes under Access and security in the dashboard**).
+- Added conversation sharing for users. Admins can choose whether individual users may create share links.
+- **Added production-grade cross-account conversation continuation**.
+- Fixed automated sign-in getting stuck.
+- Added **conversation links that people without a mirror account can read**.
+- Added other practical features.
+
+<details>
+<summary>View changes from November 2026 and earlier</summary>
+
 ### 2026-11
 
 - The helper now tries the lightweight request engine first, reuses browser processes when needed, and shuts them down when idle. Cloudflare cookie warm-up runs in the background. Routine HTTP and WebSocket requests no longer start the verification browser themselves.
@@ -274,9 +297,6 @@ The project is for personal learning, research, and other non-commercial uses on
 - Updated the sign-out flow, including revocation and session cleanup. If user data isolation fails to initialize, the page shows a five-second countdown, then clears the mirror's cookies and reloads.
 - Improved tracking of failed sign-ins and the 120-second cooldown. Valid sessions stay active. Other users behind the same NAT do not enter a cooldown solely because they share an IP address. Logs mask parameter values and cookies. The app now identifies client IPs more reliably behind reverse proxies.
 - Added optional Linux DO sign-in, which is off by default. Fixed Deep Research display, text loading, and component layout issues. Also fixed issues with token retrieval, privacy, security, and component compatibility.
-
-<details>
-<summary>View changes from October 2026 and earlier</summary>
 
 ### 2026-10
 

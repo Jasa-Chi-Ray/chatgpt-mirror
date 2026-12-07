@@ -68,7 +68,7 @@
 
           <footer class="session-actions announcement-actions">
             <button type="button" class="session-button session-button--primary" :disabled="tableLoading" @click="continueToAccountSelection">
-              {{ loginBlocked ? copy.returnToAccount : copy.continueToAccounts }}
+              {{ loginBlocked ? (userStore.isAdmin ? copy.returnToAdmin : copy.returnToAccount) : copy.continueToAccounts }}
             </button>
           </footer>
         </div>
@@ -85,7 +85,7 @@
             >
               <span>{{ copy.autoAssign }}</span>
             </button>
-            <button v-if="!userStore.isAdmin" type="button" class="session-button" :disabled="tableLoading" @click="openAccountCenter">
+            <button v-if="!userStore.isAdmin" type="button" class="session-button" :disabled="tableLoading" @click="openWorkspace">
               {{ copy.profile }}
             </button>
           </div>
@@ -319,11 +319,11 @@ const prepareAnnouncements = async () => {
   await getUserChatGPTAccountList()
 }
 
-const openAccountCenter = async () => {
+const openWorkspace = async () => {
   const panel = frame.value
-  const clearOpening = panel && !reducedMotion.matches ? queueWindowOpening(panel, 'profile') : undefined
+  const clearOpening = panel && !reducedMotion.matches ? queueWindowOpening(panel, userStore.isAdmin ? 'admin' : 'profile') : undefined
   try {
-    await router.push('/account/profile')
+    await router.push(userStore.isAdmin ? '/account/overview' : '/account/profile')
     await nextTick()
   } finally {
     clearOpening?.()
@@ -332,7 +332,7 @@ const openAccountCenter = async () => {
 
 const continueToAccountSelection = async () => {
   if (tableLoading.value) return
-  if (loginBlocked.value) return openAccountCenter()
+  if (loginBlocked.value) return openWorkspace()
   await getUserChatGPTAccountList()
   announcementVisible.value = false
 }

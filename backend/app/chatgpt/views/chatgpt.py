@@ -216,12 +216,14 @@ class ChatGPTRefreshTokenView(APIView):
                     "owner": get_request_subject(request), "authorization": gateway_authorization(request),
                 }, timeout=(10, 135))
             except ValidationError:
-                # The interactive flow remains available after a failed
-                # automatic attempt; existing credentials stay untouched.
-                result = {"status": "reauth_required"}
-            if result.get("status") != "renewed":
+                return Response({"status": "temporary_error", "connection_id": managed.web_identity_id,
+                                 "message": "会话更新暂时失败，原凭据已保留，请稍后重试"}, status=503)
+            if result.get("status") == "reauth_required":
                 return Response({"status": "reauth_required", "connection_id": managed.web_identity_id,
                                  "message": "未取得新的 Session 和 AccessToken，请完成官网登录"})
+            if result.get("status") != "renewed":
+                return Response({"status": "temporary_error", "connection_id": managed.web_identity_id,
+                                 "message": "会话更新暂未完成，原凭据已保留，请稍后重试"}, status=503)
             credentials = result.get("credentials") or {}
             # Rust checks identity, expiry and both token values before success.
             apply_web_credentials(managed, credentials, touch_modified=True)

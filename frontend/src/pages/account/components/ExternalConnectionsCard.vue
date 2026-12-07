@@ -1,7 +1,7 @@
 <template>
   <t-card title="自动化链接" :bordered="false">
     <template #actions>
-      <t-button theme="primary" type="button" aria-haspopup="dialog" :disabled="loading || busy" @click="emit('connect', $event)">
+      <t-button theme="primary" type="button" aria-haspopup="dialog" :disabled="loading || busy || !canConnect" @click="emit('connect', $event)">
         <template #icon><t-icon name="add" aria-hidden="true" /></template>
         {{ connectLabel }}
       </t-button>
@@ -55,7 +55,7 @@
             <t-button
               type="button"
               variant="outline"
-              :disabled="loading || busy"
+              :disabled="loading || busy || (!canConnect && connection.status !== 'connected')"
               :aria-disabled="connection.status === 'connecting' ? 'true' : undefined"
               :aria-label="`${connection.status === 'connected' ? openLabel : primaryActionLabels[connection.status]} ${connectionName(connection)}`"
               @click="handlePrimaryAction(connection, $event)"
@@ -90,6 +90,7 @@ import {
 const props = withDefaults(defineProps<{
   connections: readonly ExternalConnection[]
   loading?: boolean
+  canConnect?: boolean
   busy?: boolean
   connectLabel?: string
   openLabel?: string
@@ -97,6 +98,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   loading: false,
   busy: false,
+  canConnect: true,
   connectLabel: '发起连接',
   openLabel: '进入',
   emptyDescription: '发起连接后，账号及其连接状态会显示在这里。',

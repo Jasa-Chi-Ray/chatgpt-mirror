@@ -83,6 +83,13 @@ def get_request_subject(request):
         raise ValidationError({"message": "免费访客会话已撤销，请重新进入"})
     return f"{FREE_ACCOUNT_USERNAME}:{sid}"
 
+class GatewayUnavailable(ValidationError):
+    status_code = 503
+
+    def __init__(self, message):
+        super().__init__({"message": message, "code": "gateway_unavailable"})
+
+
 def req_gateway(method, uri, *args, **kwargs):
     url = CHATGPT_GATEWAY_URL + uri
     headers = {
@@ -95,10 +102,12 @@ def req_gateway(method, uri, *args, **kwargs):
                 GATEWAY_READ_TIMEOUT_SECONDS,
             )
         res = requests.request(method, url, headers=headers, *args, **kwargs, allow_redirects=False)
-    except RequestException as e:
-        raise ValidationError("请求异常, 网关服务未正常启用")
+    except RequestException:
+        raise GatewayUnavailable("网关连接暂时异常，请稍后重试")
 
     if res.status_code != 200:
+        if res.status_code >= 500 or res.status_code in (408, 429):
+            raise GatewayUnavailable("网关暂时不可用，请稍后重试")
         try:
             err_msg = res.json()
         except:
@@ -106,7 +115,10 @@ def req_gateway(method, uri, *args, **kwargs):
 
         raise ValidationError(err_msg)
 
-    return res.json()
+    try:
+        return res.json()
+    except ValueError:
+        raise GatewayUnavailable("网关返回了无效响应，请稍后重试")
 
 
 def clean_int_list(data_list):

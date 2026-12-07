@@ -127,3 +127,4 @@ class GptCarUserAssignmentView(APIView):
                 for user in changed_users:
                     user.save(update_fields=["gptcar_list"])
             return Response({"message": "用户已移出号池"})
+

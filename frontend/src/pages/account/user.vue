@@ -42,7 +42,7 @@
         </template>
         <template #model_limit="{ row }">
           <t-tag :theme="row.model_isolation !== false ? 'success' : 'default'">
-            {{ row.model_isolation !== false ? t('按账号') : t('不隔离') }}
+            {{ row.model_isolation !== false ? t(modelMode === 'total' ? '总限制' : '分账号限制') : t('不隔离') }}
           </t-tag>
         </template>
         <template #force_chat_mode="{ row }">
@@ -67,7 +67,7 @@
           <t-space>
             <t-link theme="primary" @click="showStatisticsDialog(row)">{{ t('对话统计') }}</t-link>
             <t-link theme="primary" @click="showCapabilityDialog(row)">MCP&amp;Skills</t-link>
-            <t-link theme="primary" @click="showModelDialog(row)">{{ t('模型与频率') }}</t-link>
+            <t-link theme="primary" @click="showModelDialog(row)">{{ t('模型频率与限制') }}</t-link>
             <t-link theme="primary" @click="showEditDialog(row)">{{ t('编辑') }}</t-link>
             <t-popconfirm
               :content="t('确定撤销该用户的全部登录会话吗？用户将返回登录页面。')"
@@ -110,11 +110,19 @@
             <span class="form-help">{{ formData.is_admin ? t('管理员始终只能使用单会话') : t('允许多个设备同时登录；关闭后已有多会话登录将被撤销，需重新登录') }}</span>
           </template>
         </t-form-item>
+        <t-form-item :label="t('允许个人自动化链接')" name="allow_personal_automation">
+          <t-switch v-model="formData.allow_personal_automation" :disabled="formData.is_admin" role="switch" :aria-label="t('允许个人自动化链接')" :aria-checked="formData.allow_personal_automation" tabindex="0" @keydown.space.prevent="!formData.is_admin && (formData.allow_personal_automation = !formData.allow_personal_automation)" @keydown.enter.prevent="!formData.is_admin && (formData.allow_personal_automation = !formData.allow_personal_automation)" />
+          <template #help><span class="form-help">{{ t('关闭后不能新建或重新连接个人账号，已有连接与管理员配置的账号照常使用') }}</span></template>
+        </t-form-item>
         <t-form-item :label="t('项目与对话隔离')" name="isolated_session">
           <t-switch v-model="formData.isolated_session" />
           <template #help>
             <span class="form-help">{{ t('按镜像用户隔离项目和对话') }}</span>
           </template>
+        </t-form-item>
+        <t-form-item :label="t('允许创建分享链接')" name="allow_sharing">
+          <t-switch v-model="formData.allow_sharing" role="switch" :aria-label="t('允许创建分享链接')" :aria-checked="formData.allow_sharing" />
+          <template #help><span class="form-help">{{ t('关闭后不能生成新分享，已有分享仍可查看、撤销和删除') }}</span></template>
         </t-form-item>
         <t-form-item :label="t('Library 隔离')" name="hide_library">
           <div class="library-settings">
@@ -197,18 +205,19 @@
 
     <t-dialog
       :visible="modelDialogVisible"
-      :header="t('{0} 的普通模型与频率', [modelUser.username || ''])"
-      :confirm-btn="{ loading: modelSaving, disabled: !modelAccountId }"
+      :header="t('{0} 的模型频率与限制', [modelUser.username || ''])"
+      :confirm-btn="{ loading: modelSaving, disabled: modelLoading || !modelInventoryReady || (modelMode === 'account' && !modelAccountId) }"
       width="1120px"
       @confirm="saveModelPolicy"
-      @close="modelDialogVisible = false"
+      @close="closeModelDialog"
     >
       <div class="capability-toolbar">
         <div>
-          <div class="capability-label">{{ t('策略账号') }}</div>
-          <div class="form-help">{{ t('模型清单由该绑定账号的官网接口实时返回；各周期从首次发送起计算，次数填 0 表示不限频。') }}</div>
+          <div class="capability-label">{{ modelMode === 'total' ? t('总限制 · 按镜像用户汇总') : t('分账号限制') }}</div>
+          <div class="form-help">{{ modelMode === 'total' ? t('分批交错读取全部绑定账号的模型，同一模型 ID 共用一份次数；切换账号不会重置额度。') : t('模型清单由选定账号实时返回，次数按上游账号分别计算。') }} {{ t('各周期从首次发送起计算，次数填 0 表示不限频。') }}</div>
         </div>
         <t-select
+          v-if="modelMode === 'account'"
           v-model="modelAccountId"
           :loading="modelLoading"
           :placeholder="t('请选择一个绑定账号')"
@@ -222,8 +231,13 @@
           />
         </t-select>
       </div>
+      <div v-if="modelMode === 'total'" class="model-discovery-status">
+        <span>{{ t('模型读取进度') }} {{ modelProgress }} / {{ modelAccounts.length }}</span>
+        <t-button variant="text" :disabled="modelLoading" @click="loadTotalModels">{{ t('重新读取全部模型') }}</t-button>
+      </div>
+      <t-alert v-if="modelReadErrors.length" theme="warning" :message="t('部分账号模型读取失败，原规则未修改。请重新读取后保存。') + ' ' + modelReadErrors.join('；')" />
       <t-alert
-        v-if="modelAccountId && !modelInitialized"
+        v-if="modelInventoryReady && !modelInitialized"
         theme="info"
         :message="t('首次配置时当前普通模型默认全部开启；以后官网新增模型默认关闭。Work 模型不受此策略影响。')"
       />
@@ -419,6 +433,14 @@ const modelDialogVisible = ref(false)
 const modelLoading = ref(false)
 const modelSaving = ref(false)
 const modelAccountId = ref<number | null>(null)
+const modelMode = ref<'account' | 'total'>('account')
+const modelRevision = ref('')
+const modelProgress = ref(0)
+const modelReadErrors = ref<string[]>([])
+const modelInventoryReady = ref(false)
+const modelInventoryTokens = ref<string[]>([])
+let modelReadGeneration = 0
+const closeModelDialog = () => { modelReadGeneration++; modelDialogVisible.value = false }
 const modelAccounts = ref<Array<{ id: number; label: string }>>([])
 const modelItems = ref<Array<{
   id: string
@@ -481,6 +503,8 @@ const formData = reactive({
   is_active: true,
   is_admin: false,
   allow_multiple_sessions: false,
+  allow_personal_automation: true,
+  allow_sharing: true,
   isolated_session: true,
   mcp_isolation: true,
   skills_isolation: true,
@@ -506,6 +530,7 @@ const formRules = {
 }
 
 onMounted(() => {
+  void request('/0x/user/model-limit-mode').then(data => { if (data) modelMode.value = data.mode })
   fetchData()
   fetchCarOptions()
 })
@@ -549,6 +574,8 @@ const showAddDialog = () => {
     is_active: true,
     is_admin: false,
     allow_multiple_sessions: false,
+    allow_personal_automation: true,
+    allow_sharing: true,
     isolated_session: true,
     mcp_isolation: true,
     skills_isolation: true,
@@ -576,6 +603,8 @@ const showEditDialog = (row: any) => {
     is_active: row.is_active,
     is_admin: row.is_admin === true,
     allow_multiple_sessions: row.is_admin !== true && row.allow_multiple_sessions === true,
+    allow_personal_automation: row.allow_personal_automation ?? true,
+    allow_sharing: row.allow_sharing ?? true,
     isolated_session: row.isolated_session ?? true,
     mcp_isolation: row.mcp_isolation ?? true,
     skills_isolation: row.skills_isolation ?? true,
@@ -605,6 +634,8 @@ const handleSubmit = async () => {
     username: formData.username,
     is_active: formData.is_active,
     allow_multiple_sessions: !formData.is_admin && formData.allow_multiple_sessions,
+    allow_personal_automation: formData.is_admin || formData.allow_personal_automation,
+    allow_sharing: formData.allow_sharing,
     isolated_session: formData.isolated_session,
     mcp_isolation: formData.mcp_isolation,
     skills_isolation: formData.skills_isolation,
@@ -740,56 +771,103 @@ const applyModelPolicyData = (data: any) => {
 
 const loadModelPolicy = async () => {
   if (!modelAccountId.value) return
+  const generation = ++modelReadGeneration
+  modelInventoryReady.value = false
   modelLoading.value = true
   try {
-    const data = await request(
-      `/0x/user/${modelUser.id}/model-policy?account_id=${modelAccountId.value}`,
-    )
-    if (data) applyModelPolicyData(data)
+    const data = await request(`/0x/user/${modelUser.id}/model-policy?account_id=${modelAccountId.value}&revision=${modelRevision.value}`)
+    if (generation !== modelReadGeneration) return
+    if (data && data.mode === modelMode.value && data.revision === modelRevision.value) {
+      applyModelPolicyData(data)
+      modelInventoryReady.value = true
+    }
   } finally {
-    modelLoading.value = false
+    if (generation === modelReadGeneration) modelLoading.value = false
   }
 }
 
+const loadTotalModels = async () => {
+  const generation = ++modelReadGeneration
+  const userId = modelUser.id
+  const revision = modelRevision.value
+  modelLoading.value = true
+  modelInventoryReady.value = false
+  modelReadErrors.value = []
+  modelProgress.value = 0
+  modelInventoryTokens.value = []
+  modelItems.value = []
+  const merged = new Map<string, any>()
+  const accounts = [...modelAccounts.value]
+  // Two requests per batch, with staggered starts; never fan out over every account.
+  for (let index = 0; index < accounts.length; index += 2) {
+    if (generation !== modelReadGeneration) return
+    await Promise.all(accounts.slice(index, index + 2).map(async (account, slot) => {
+      if (slot) await new Promise(resolve => setTimeout(resolve, 350 + Math.random() * 200))
+      if (generation !== modelReadGeneration) return
+      const data = await request(`/0x/user/${userId}/model-policy?account_id=${account.id}&revision=${revision}`)
+      if (generation !== modelReadGeneration) return
+      if (!data || data.mode !== 'total' || data.revision !== revision || !data.inventory_token) {
+        modelReadErrors.value.push(account.label)
+      } else {
+        modelInventoryTokens.value.push(data.inventory_token)
+        for (const item of data.models || []) if (!merged.has(item.id)) merged.set(item.id, item)
+        applyModelPolicyData({ ...data, models: [...merged.values()] })
+      }
+      modelProgress.value++
+    }))
+    if (index + 2 < accounts.length) await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  if (generation !== modelReadGeneration) return
+  modelInventoryReady.value = accounts.length > 0 && modelReadErrors.value.length === 0
+  modelLoading.value = false
+}
+
 const showModelDialog = async (row: any) => {
+  const generation = ++modelReadGeneration
   modelUser.id = Number(row.id)
   modelUser.username = row.username
   modelAccountId.value = null
   modelAccounts.value = []
   modelItems.value = []
+  modelInventoryReady.value = false
+  modelReadErrors.value = []
   modelDialogVisible.value = true
   modelLoading.value = true
-  try {
-    const data = await request(`/0x/user/${row.id}/model-policy`)
-    if (!data) return
-    applyModelPolicyData(data)
+  const data = await request(`/0x/user/${row.id}/model-policy`)
+  if (generation !== modelReadGeneration) return
+  modelLoading.value = false
+  if (!data) return
+  modelMode.value = data.mode || 'account'
+  modelRevision.value = data.revision
+  applyModelPolicyData(data)
+  if (modelMode.value === 'total') await loadTotalModels()
+  else {
     modelAccountId.value = modelAccounts.value[0]?.id ?? null
-  } finally {
-    modelLoading.value = false
+    if (modelAccountId.value) await loadModelPolicy()
   }
-  if (modelAccountId.value) await loadModelPolicy()
 }
 
 const saveModelPolicy = async () => {
-  if (!modelAccountId.value) return
+  if (!modelInventoryReady.value || modelLoading.value) return
   modelSaving.value = true
   try {
     const enabled = modelItems.value.filter(item => item.enabled)
     const data = await request(`/0x/user/${modelUser.id}/model-policy`, 'POST', {
-      account_id: modelAccountId.value,
+      ...(modelMode.value === 'account' ? { account_id: modelAccountId.value } : {}),
+      mode: modelMode.value,
+      revision: modelRevision.value,
+      inventory_tokens: modelInventoryTokens.value,
       model_allowed_ids: enabled.map(item => item.id),
-      model_rate_limits: Object.fromEntries(
-        enabled.map(item => [item.id, {
-          hour_window_hours: Math.max(1, Number(item.hour_window_hours || 1)),
-          hour_limit: Math.max(0, Number(item.hour_limit || 0)),
-          week_limit: Math.max(0, Number(item.week_limit || 0)),
-          month_limit: Math.max(0, Number(item.month_limit || 0)),
-        }]),
-      ),
+      model_rate_limits: Object.fromEntries(enabled.map(item => [item.id, {
+        hour_window_hours: Math.max(1, Number(item.hour_window_hours || 1)),
+        hour_limit: Math.max(0, Number(item.hour_limit || 0)),
+        week_limit: Math.max(0, Number(item.week_limit || 0)),
+        month_limit: Math.max(0, Number(item.month_limit || 0)),
+      }])),
     })
     if (data) {
       MessagePlugin.success(data.message || t('普通模型权限与频率限制已保存'))
-      modelDialogVisible.value = false
+      closeModelDialog()
       await fetchData()
     }
   } finally {
@@ -1031,6 +1109,7 @@ const batchAction = async (action: 'activate' | 'deactivate') => {
   background: var(--app-surface-muted);
 }
 
+.model-discovery-status { display: flex; align-items: center; justify-content: space-between; margin: 12px 0; color: var(--app-text-muted); }
 .model-rate-fields {
   display: grid;
   grid-template-columns: minmax(330px, 1.45fr) repeat(2, minmax(180px, 1fr));

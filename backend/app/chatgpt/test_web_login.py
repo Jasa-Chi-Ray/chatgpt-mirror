@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 from django.conf import settings
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
@@ -36,6 +36,51 @@ class WebLoginTests(TestCase):
             self.assertEqual(self.post("start", pool=True).status_code, 403)
             self.assertEqual(self.post("start", proxy_node_id=2).status_code, 403)
             gateway.assert_not_called()
+
+    def test_status_is_a_bounded_read_and_does_not_return_credentials_or_import_accounts(self):
+        self.client.cookies['mirror_web_login_binding'] = 'b' * 64
+        with patch('app.chatgpt.views.web_login.req_gateway', return_value={
+                'status': 'ready', 'access_token': 'private-access', 'session_token': 'private-session'}) as gateway:
+            response = self.post('status', flow='f' * 64)
+        self.assertEqual(response.data, {'status': 'ready'})
+        self.assertEqual(gateway.call_args.kwargs['timeout'], (2, 5))
+        payload = gateway.call_args.kwargs['json']
+        self.assertEqual(payload['binding'], 'b' * 64)
+        self.assertEqual(payload['flow_token'], 'f' * 64)
+        self.assertEqual(payload['owner'], self.user.username)
+        self.assertFalse(ChatgptAccount.objects.exists())
+
+    def test_disabled_personal_connect_blocks_new_and_inflight_imports_before_gateway(self):
+        self.user.allow_personal_automation = False
+        self.user.save(update_fields=["allow_personal_automation"])
+        with patch("app.chatgpt.views.web_login.req_gateway") as gateway:
+            for action in ("start", "complete"):
+                self.assertEqual(self.post(action).status_code, 403)
+            gateway.assert_not_called()
+
+    def test_disabled_personal_connect_keeps_existing_access_and_cleanup(self):
+        self.user.allow_personal_automation = False
+        self.user.save(update_fields=["allow_personal_automation"])
+        with patch("app.chatgpt.views.web_login.req_gateway", return_value={"connections": [], "status": "ok"}) as gateway:
+            self.assertFalse(self.client.get(self.url).data["can_connect"])
+            for action in ("activate", "status", "cancel", "disconnect"):
+                self.assertEqual(self.post(action, id="a" * 64).status_code, 200)
+            self.assertEqual(gateway.call_count, 5)
+
+    def test_personal_connect_policy_does_not_disable_admin_pool_management(self):
+        self.admin.allow_personal_automation = False
+        self.admin.save(update_fields=["allow_personal_automation"])
+        self.client.force_authenticate(self.admin, Token.objects.create(user=self.admin))
+        with patch("app.chatgpt.views.web_login.req_gateway", return_value={"connections": [], "status": "ok"}):
+            self.assertTrue(self.client.get(self.url + "?pool=true").data["can_connect"])
+            self.assertEqual(self.post("start", pool=True).status_code, 200)
+
+    def test_older_user_editor_payload_does_not_reset_connect_policy(self):
+        from app.accounts.serializers import AddUserAccountSerializer
+        data = AddUserAccountSerializer(data={"username": self.user.username,
+            "is_active": True, "isolated_session": True})
+        self.assertTrue(data.is_valid(), data.errors)
+        self.assertNotIn("allow_personal_automation", data.validated_data)
 
     def test_owner_is_derived_from_authenticated_user_and_binding_is_http_only(self):
         with patch("app.chatgpt.views.web_login.req_gateway", return_value={"authorize_url": "/__upstream-login/start?ticket=opaque", "expires_in": 1200}) as gateway:
@@ -245,3 +290,95 @@ class WebLoginTests(TestCase):
         with patch("app.chatgpt.views.web_login.req_gateway", return_value={"connections": []}) as gateway:
             self.assertEqual(self.post("activate", id="b" * 64).status_code, 400)
             self.assertEqual(gateway.call_count, 1)
+
+    def test_database_failure_after_rust_completion_is_retryable_without_duplicate_account(self):
+        from django.db import DatabaseError
+        completed = False
+        def gateway(*args, **kwargs):
+            nonlocal completed
+            if kwargs['json']['action'] == 'preview':
+                return {'status': 'ready', 'email': 'upstream@example.test',
+                        'reconnect_id': 'a' * 64 if completed else None}
+            completed = True
+            return {'status': 'connected', 'credentials': self.credentials()}
+        with patch('app.chatgpt.views.web_login.req_gateway', side_effect=gateway):
+            with patch('app.chatgpt.views.web_login.apply_web_credentials', side_effect=DatabaseError('simulated disk failure')):
+                response = self.post('complete', flow='f' * 64)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.data['status'], 'import_pending')
+            self.assertTrue(completed)
+            self.assertFalse(ChatgptAccount.objects.exists())
+            self.assertEqual(self.post('complete', flow='f' * 64).status_code, 200)
+            replay = self.post('complete', flow='f' * 64)
+            self.assertEqual(replay.data['status'], 'connected')
+            self.assertEqual(ChatgptAccount.objects.count(), 1)
+            self.assertEqual(ChatgptAccount.objects.get().access_token, 'private-access')
+
+    def test_replacing_identity_does_not_disconnect_old_connection_before_database_commit(self):
+        from django.db import DatabaseError
+        self.client.force_authenticate(self.admin, Token.objects.create(user=self.admin))
+        account = ChatgptAccount.objects.create(chatgpt_username='upstream@example.test', access_token='working-old',
+            web_identity_id='b' * 64, created_time=1, updated_time=1)
+        def gateway(*args, **kwargs):
+            payload = kwargs['json']
+            if payload['action'] == 'preview':
+                return {'status':'ready', 'email':account.chatgpt_username, 'target_account_id':account.pk}
+            self.assertEqual(payload['previous_identity_id'], 'b' * 64)
+            return {'status':'connected', 'credentials':self.credentials()}
+        with patch('app.chatgpt.views.web_login.req_gateway', side_effect=gateway), patch('app.chatgpt.account_lifecycle.disconnect_identity') as disconnect:
+            with patch('app.chatgpt.views.web_login.apply_web_credentials', side_effect=DatabaseError('simulated disk failure')):
+                response = self.post('complete', pool=True, flow='f' * 64)
+            self.assertEqual(response.status_code, 503)
+            disconnect.assert_not_called()
+            account.refresh_from_db()
+            self.assertEqual(account.web_identity_id, 'b' * 64)
+            self.assertEqual(account.access_token, 'working-old')
+            self.assertEqual(self.post('complete', pool=True, flow='f' * 64).data['status'], 'connected')
+            disconnect.assert_not_called()
+            account.refresh_from_db()
+            self.assertEqual(account.web_identity_id, 'a' * 64)
+
+    def test_temporary_renewal_failures_do_not_request_another_login_or_modify_live_tokens(self):
+        from rest_framework.exceptions import ValidationError
+        from app.utils import GatewayUnavailable
+        self.client.force_authenticate(self.admin, Token.objects.create(user=self.admin))
+        account = ChatgptAccount.objects.create(chatgpt_username='upstream@example.test', access_token='working-access',
+            session_token='working-session', web_identity_id='a' * 64, created_time=1, updated_time=1)
+        for failure in [GatewayUnavailable('network timeout'), ValidationError('gateway busy'), {'status':'temporary_error'}, {'status':'unexpected'}]:
+            options={'side_effect':failure} if isinstance(failure,Exception) else {'return_value':failure}
+            with self.subTest(failure=type(failure).__name__), patch('app.chatgpt.views.chatgpt.req_gateway', **options):
+                response=self.client.post('/0x/chatgpt/refresh-token', {'id':account.pk}, format='json')
+                self.assertEqual(response.status_code,503)
+                self.assertEqual(response.data['status'],'temporary_error')
+                self.assertNotIn('login_url',response.data)
+                account.refresh_from_db()
+                self.assertEqual(account.access_token,'working-access')
+                self.assertEqual(account.session_token,'working-session')
+
+    def test_sync_acknowledges_identity_and_current_version_without_rolling_back_credentials(self):
+        account=ChatgptAccount.objects.create(chatgpt_username='upstream@example.test',access_token='newer-access',
+            web_identity_id='a'*64,web_identity_version=3,created_time=1,updated_time=1)
+        client=APIClient()
+        response=client.post(self.url+'/sync',self.credentials(),format='json',HTTP_AUTHORIZATION='Bearer '+settings.GATEWAY_ADMIN_SECRET)
+        self.assertEqual(response.status_code,200)
+        self.assertTrue(response.data['updated'])
+        self.assertEqual(response.data['web_identity_id'],'a'*64)
+        self.assertEqual(response.data['credential_version'],3)
+        account.refresh_from_db()
+        self.assertEqual(account.access_token,'newer-access')
+
+
+class GatewayFailureClassificationTests(SimpleTestCase):
+    def test_transport_and_bad_gateway_responses_are_retryable_without_exposing_response_secrets(self):
+        from unittest.mock import Mock
+        from requests.exceptions import Timeout
+        from app.utils import GatewayUnavailable, req_gateway
+        for failure in [Timeout('token=private-do-not-expose'),Mock(status_code=503),Mock(status_code=429),Mock(status_code=200)]:
+            if not isinstance(failure, Exception):
+                failure.json.side_effect=ValueError('cookie=private-do-not-expose')
+            options={'side_effect':failure} if isinstance(failure,Exception) else {'return_value':failure}
+            with self.subTest(case=type(failure).__name__),patch('app.utils.requests.request',**options):
+                with self.assertRaises(GatewayUnavailable) as raised:
+                    req_gateway('post','/api/web-login')
+                self.assertEqual(raised.exception.status_code,503)
+                self.assertNotIn('private-do-not-expose',str(raised.exception.detail))

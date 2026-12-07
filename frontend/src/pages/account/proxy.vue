@@ -7,7 +7,7 @@
             <div class="transport-help">
               <span><strong>reqwest：</strong>{{ t('已废弃，保留旧配置兼容；不模拟浏览器网络指纹。') }}</span>
               <span><strong>wreq：</strong>{{ t('不稳定模式，使用 Chrome 146 风格的 TLS/HTTP2 和持久连接池。') }}</span>
-              <span><strong>curl-impersonate：</strong>{{ t('稳定模式，首次部署默认启用；使用 Chrome 146 风格的 TLS/HTTP2 和 libcurl Multi。') }}</span>
+              <span><strong>curl-impersonate：</strong>{{ t('稳定模式，首次部署默认启用；使用 Chrome 150 风格的 TLS/HTTP2 和 libcurl Multi，按需执行轻量 JavaScript。') }}</span>
               <span>{{ t('切换后会立即重建直连、节点及账号连接池。') }}</span>
             </div>
           </template>

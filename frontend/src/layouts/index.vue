@@ -148,13 +148,13 @@ const adminNavigation = [
 ]
 const navigation = computed(() => workspaceAdmin.value
   ? adminNavigation
-  : [{ to: '/account/profile', icon: 'user-circle', label: '账户中心' }, { to: '/account/connections', icon: 'control-platform', label: '自动化链接' }])
+  : [{ to: '/account/profile', icon: 'user-circle', label: '账户中心' }, { to: '/account/connections', icon: 'control-platform', label: '自动化链接' }, { to: '/account/shares', icon: 'link', label: '我的分享' }])
 
 const username = computed(() => (logoutIdentity.value?.username ?? userStore.username) || t('管理员'))
 const pageTitle = computed(() => t(String(route.meta.title || '管理')))
 const userOptions = computed(() => {
   const options = [{ content: t('退出登录'), value: 'logout' }]
-  options.unshift({ content: t('账户中心'), value: 'profile' })
+  if (!workspaceAdmin.value) options.unshift({ content: t('账户中心'), value: 'profile' })
   return options
 })
 

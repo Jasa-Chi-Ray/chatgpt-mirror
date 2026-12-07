@@ -291,3 +291,9 @@ else:  # if DJANGO_ENV == "LOCAL":
 from app.accounts.linuxdo_config import load_linuxdo
 (LINUXDO_OAUTH_ENABLED, LINUXDO_CLIENT_ID, LINUXDO_CLIENT_SECRET,
  LINUXDO_REDIRECT_URI, LINUXDO_MIN_TRUST_LEVEL) = load_linuxdo(LOCAL_NETWORK_ACCESS)
+
+# Production shares always require at least ten minutes. A shorter interval is
+# available only in the explicit local development profile.
+SHARE_LOCAL_MIN_TTL_SECONDS = int(os.environ.get('SHARE_LOCAL_MIN_TTL_SECONDS', '60')) if DJANGO_ENV == 'LOCAL' else 600
+if not 10 <= SHARE_LOCAL_MIN_TTL_SECONDS <= 600:
+    raise RuntimeError('SHARE_LOCAL_MIN_TTL_SECONDS must be between 10 and 600')

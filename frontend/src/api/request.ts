@@ -56,7 +56,9 @@ const parseResponseBody = async (response: Response) => {
   }
 }
 
-const request = async (url: string, method = 'GET', body?: any) => {
+type RequestOptions = { timeoutMs?: number; quiet?: boolean }
+
+const request = async (url: string, method = 'GET', body?: any, options: RequestOptions = {}) => {
   const userStore = useUserStore()
 
   const headers: Record<string, string> = {
@@ -69,10 +71,13 @@ const request = async (url: string, method = 'GET', body?: any) => {
     headers['X-CSRFToken'] = decodeURIComponent(csrfToken)
   }
 
+  const controller = options.timeoutMs ? new AbortController() : null
+  const timer = controller ? setTimeout(() => controller.abort(), options.timeoutMs) : null
   try {
     const response = await fetch(normalizeUrl(url), {
       method,
       headers,
+      ...(controller ? { signal: controller.signal } : {}),
       body: body ? JSON.stringify(body) : undefined
     })
 
@@ -88,25 +93,27 @@ const request = async (url: string, method = 'GET', body?: any) => {
     }
 
     if (response.status === 403) {
-      MessagePlugin.error(extractErrorMessage(data || { message: '没有权限' }))
+      if (!options.quiet) MessagePlugin.error(extractErrorMessage(data || { message: '没有权限' }))
       return null
     }
 
     if (response.status === 500) {
-      MessagePlugin.error('系统异常')
+      if (!options.quiet) MessagePlugin.error('系统异常')
       return null
     }
 
     if (!response.ok) {
       const error = data || { message: `请求失败 (${response.status})` }
-      MessagePlugin.error(extractErrorMessage(error))
+      if (!options.quiet) MessagePlugin.error(extractErrorMessage(error))
       return null
     }
 
     return data
   } catch (error) {
-    MessagePlugin.error('网络错误')
+    if (!options.quiet) MessagePlugin.error(controller?.signal.aborted ? '请求超时，请重试' : '网络错误')
     return null
+  } finally {
+    if (timer !== null) clearTimeout(timer)
   }
 }
 

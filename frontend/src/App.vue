@@ -32,9 +32,11 @@ onBeforeUnmount(() => document.removeEventListener('click', replayPressFeedback,
 watchEffect(() => {
   document.documentElement.setAttribute('theme-mode', appearance.theme)
   document.documentElement.lang = appearance.language
-  const connectionPage = route.name === 'Connections'
-  document.documentElement.toggleAttribute('data-admin-workspace', Boolean(route.meta.requiresAdmin) || (connectionPage && userStore.isAdmin))
-  document.documentElement.toggleAttribute('data-profile-workspace', route.name === 'Profile' || (connectionPage && !userStore.isAdmin))
+  // All account routes inherit their workspace palette, including new pages.
+  const accountPage = route.matched.some(record => record.name === 'Account')
+  const adminWorkspace = accountPage && (Boolean(route.meta.requiresAdmin) || userStore.isAdmin)
+  document.documentElement.toggleAttribute('data-admin-workspace', adminWorkspace)
+  document.documentElement.toggleAttribute('data-profile-workspace', accountPage && !adminWorkspace)
 })
 </script>
 
@@ -98,51 +100,51 @@ main.opening-source-leaving :is(.login-panel, .session-frame, .account-frame) {
 :root,
 :root[theme-mode='light'] {
   color-scheme: light;
-  --app-bg: #f1f3f1;
-  --app-surface: #fff;
-  --app-surface-muted: #edf3ee;
-  --app-field: #f6f8f6;
-  --app-text: #141714;
-  --app-text-muted: #505951;
-  --app-border: #d6dcd6;
-  --app-border-strong: #abb9ad;
-  --app-action: #115d30;
-  --app-action-hover: #207b43;
-  --app-action-pressed: #104827;
-  --app-on-action: #fff;
-  --app-hero: #10361f;
-  --app-nav-text: #d4e6d6;
+  --app-bg: #efefef;
+  --app-surface: #fdfdfd;
+  --app-surface-muted: #e8e8e8;
+  --app-field: #f6f6f6;
+  --app-text: #202020;
+  --app-text-muted: #555;
+  --app-border: #cdcdcd;
+  --app-border-strong: #828282;
+  --app-action: #353535;
+  --app-action-hover: #202020;
+  --app-action-pressed: #171717;
+  --app-on-action: #fdfdfd;
+  --app-hero: #252525;
+  --app-nav-text: #e4e4e4;
   --app-danger: #8d342c;
   --app-danger-border: #debeb9;
   --app-danger-field: #faeeeb;
   --app-warning: #705624;
   --app-warning-field: #f8f3e6;
-  --app-success: #125a33;
-  --app-shadow: rgb(11 20 13 / 10%);
+  --app-success: #414141;
+  --app-shadow: rgb(0 0 0 / 11%);
 }
 
 :root[theme-mode='dark'] {
   color-scheme: dark;
-  --app-bg: #0e100e;
-  --app-surface: #171a17;
-  --app-surface-muted: #28352a;
-  --app-field: #202520;
-  --app-text: #f4f7f4;
-  --app-text-muted: #aeb9ae;
-  --app-border: #343e34;
-  --app-border-strong: #536355;
-  --app-action: #89eaa1;
-  --app-action-hover: #a7f5b8;
-  --app-action-pressed: #6cc783;
-  --app-on-action: #171a17;
-  --app-hero: #102b1a;
-  --app-nav-text: #c5ddc9;
+  --app-bg: #111;
+  --app-surface: #191919;
+  --app-surface-muted: #323232;
+  --app-field: #222;
+  --app-text: #f1f1f1;
+  --app-text-muted: #b6b6b6;
+  --app-border: #454545;
+  --app-border-strong: #909090;
+  --app-action: #dedede;
+  --app-action-hover: #f1f1f1;
+  --app-action-pressed: #bcbcbc;
+  --app-on-action: #191919;
+  --app-hero: #242424;
+  --app-nav-text: #dedede;
   --app-danger: #ffaea4;
   --app-danger-border: #69433e;
   --app-danger-field: #362523;
   --app-warning: #f0cc8b;
   --app-warning-field: #373020;
-  --app-success: #a2eeb3;
+  --app-success: #d0d0d0;
   --app-shadow: rgb(0 0 0 / 28%);
 }
 
@@ -153,6 +155,12 @@ main.opening-source-leaving :is(.login-panel, .session-frame, .account-frame) {
   --td-brand-color-disabled: var(--app-border-strong);
   --td-brand-color-light: var(--app-surface-muted);
   --td-brand-color-focus: var(--app-surface-muted);
+  --td-success-color: var(--app-success);
+  --td-success-color-hover: var(--app-action-hover);
+  --td-success-color-active: var(--app-action-pressed);
+  --td-success-color-disabled: var(--app-border-strong);
+  --td-success-color-light: var(--app-surface-muted);
+  --td-success-color-focus: var(--app-surface-muted);
   --td-text-color-primary: var(--app-text);
   --td-text-color-secondary: var(--app-text-muted);
   --td-bg-color-page: var(--app-bg);

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ filename }} · 分享预览</title>
+  <style>
+    :root{color-scheme:light dark;font:14px/1.6 system-ui,sans-serif;background:#f4f4f4;color:#252525}
+    *{box-sizing:border-box}body{margin:0}header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 20px;background:#fff;border-bottom:1px solid #ddd}
+    h1{font-size:14px;max-width:45vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 auto 0 0;font-weight:600}
+    button,a{font:inherit;color:inherit;background:transparent;border:1px solid #ccc;border-radius:8px;padding:6px 12px;text-decoration:none;cursor:pointer}button:disabled{opacity:.4;cursor:default}
+    main{display:grid;justify-items:center;padding:24px 12px}canvas{max-width:100%;height:auto;box-shadow:0 3px 18px #0002;background:white}#status{margin:12px;text-align:center}a:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+    @media(prefers-color-scheme:dark){:root{background:#191919;color:#eee}header{background:#242424;border-color:#444}button,a{border-color:#555}}
+  </style>
+</head>
+<body>
+  <header><h1>{{ filename }}</h1><button id="previous" disabled>上一页</button><span id="page" aria-live="polite"></span><button id="next" disabled>下一页</button><a href="{{ asset_url }}" download>下载文件</a><a href="{{ share_url }}">返回对话</a></header>
+  <p id="status" role="status">正在加载 PDF…</p><main><canvas id="document" hidden></canvas></main>
+  <script type="module">
+    const status=document.querySelector('#status'),canvas=document.querySelector('#document'),previous=document.querySelector('#previous'),next=document.querySelector('#next');
+    const assetUrl='{{ asset_url|escapejs }}',resourceBase='{{ renderer_url|escapejs }}',shareUrl='{{ share_url|escapejs }}';
+    let pdf,page=1,rendering=false,stopped=false;
+    async function renderPage(){
+      if(stopped||rendering||!pdf)return;rendering=true;previous.disabled=next.disabled=true;
+      try{
+        const current=await pdf.getPage(page),natural=current.getViewport({scale:1});
+        const scale=Math.min(Math.max(260,innerWidth-40)/natural.width,1800/natural.width,2400/natural.height,1.8),ratio=Math.min(devicePixelRatio||1,2),viewport=current.getViewport({scale:scale*ratio});
+        canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);canvas.style.width=Math.ceil(viewport.width/ratio)+'px';
+        await current.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
+        current.cleanup();canvas.hidden=false;status.hidden=true;document.querySelector('#page').textContent=page+' / '+pdf.numPages;
+      }catch(_){status.hidden=false;status.textContent='PDF 暂时无法预览，请下载文件查看。'}
+      finally{rendering=false;previous.disabled=page<=1;next.disabled=page>=pdf.numPages;}
+    }
+    previous.onclick=()=>{if(!rendering&&page>1){page--;renderPage()}};next.onclick=()=>{if(!rendering&&page<pdf.numPages){page++;renderPage()}};
+    function expire(){if(stopped)return;stopped=true;canvas.width=canvas.height=0;pdf?.destroy();location.reload()}
+    function deadline(){const left=Date.parse('{{ expires_at|escapejs }}')-Date.now();if(left<=0){expire();return}setTimeout(deadline,Math.min(left+100,60000))}
+    async function check(){if(stopped)return;try{const r=await fetch(shareUrl+'/status',{cache:'no-store'});if(r.status===404){expire();return}}catch(_){}setTimeout(check,60000)}
+    deadline();setTimeout(check,60000);
+    try{
+      const engine=await import(resourceBase+'pdf.min.mjs');engine.GlobalWorkerOptions.workerSrc=resourceBase+'pdf.worker.min.mjs';
+      const response=await fetch(assetUrl,{cache:'no-store'});if(!response.ok)throw Error('File unavailable');
+      const data=await response.arrayBuffer();if(data.byteLength>8*1024*1024)throw Error('File exceeds preview allowance');
+      pdf=await engine.getDocument({data,isEvalSupported:false,maxImageSize:16000000,canvasMaxAreaInBytes:32*1024*1024}).promise;
+      if(stopped){pdf.destroy()}else{renderPage()}
+    }catch(_){status.textContent='PDF 暂时无法预览，请下载文件查看。'}
+  </script>
+</body>
+</html>

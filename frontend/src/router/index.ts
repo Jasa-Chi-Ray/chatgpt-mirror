@@ -102,6 +102,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '政治敏感内容屏蔽', requiresAdmin: true }
       },
       {
+        path: 'shares',
+        name: 'Shares',
+        component: () => import('@/pages/account/shares.vue'),
+        meta: { title: '我的分享', userOnly: true }
+      },
+      {
         path: 'connections',
         name: 'Connections',
         component: () => import('@/pages/account/connections.vue'),
@@ -111,7 +117,7 @@ const routes: RouteRecordRaw[] = [
         path: 'profile',
         name: 'Profile',
         component: () => import('@/pages/account/profile.vue'),
-        meta: { title: '账户中心' }
+        meta: { title: '账户中心', userOnly: true }
       }
     ]
   }
@@ -120,6 +126,28 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHashHistory('/admin/'),
   routes
+})
+
+// A deployment can replace lazy-loaded assets while an older tab is open.
+// Retry the destination with the current entry point, keeping login cookies.
+router.onError((error, to) => {
+  const message = error instanceof Error ? error.message : String(error)
+  if (!/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i.test(message)) {
+    console.error(error)
+    return
+  }
+  try {
+    const key = 'mirror-route-asset-reload-at'
+    const now = Date.now()
+    const last = Number(sessionStorage.getItem(key) || 0)
+    if (last > now - 60_000 && last <= now) return
+    sessionStorage.setItem(key, String(now))
+  } catch {
+    // Without a persistent retry marker, leave manual refresh available.
+    return
+  }
+  window.history.replaceState(window.history.state, '', router.resolve(to.fullPath).href)
+  window.location.reload()
 })
 
 // 路由守卫
@@ -134,6 +162,11 @@ router.beforeEach(async (to, _from, next) => {
   }
 
   const authenticated = await userStore.hydrate()
+  if (to.meta.userOnly && authenticated && userStore.isAdmin) {
+    const oauthReturn = to.name === 'Profile' && (typeof to.query.linuxdo_result === 'string' || typeof to.query.linuxdo_error === 'string')
+    next({ name: oauthReturn ? 'AccessControl' : 'Overview', query: oauthReturn ? to.query : undefined, replace: true })
+    return
+  }
   if (to.meta.requiresAdmin && (!authenticated || !userStore.isAdmin)) {
     clearAccessibleCookies()
     window.location.replace('/admin#/')

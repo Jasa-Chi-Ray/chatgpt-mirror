@@ -75,6 +75,16 @@ class LinuxDOTests(TestCase):
         return LoginFailureState.objects.create(key='blocked',account_digest='x',ip='127.0.0.1',fingerprint=FP,
             fingerprint_anchor=anchor(FP),failures=5,blocked_until=timezone.now()+timedelta(seconds=120))
 
+    def test_link_callback_returns_admin_to_security_and_member_to_account_center(self):
+        from types import SimpleNamespace
+        from app.accounts.views.linuxdo import redirect
+        flow = SimpleNamespace(intent='link', user=self.user)
+        self.assertIn('/account/profile?', redirect(flow, linuxdo_result='fixture')['Location'])
+        self.user.is_staff = True
+        self.assertIn('/account/access?', redirect(flow, linuxdo_result='fixture')['Location'])
+        flow.intent = 'login'
+        self.assertIn('/login?', redirect(flow, linuxdo_result='fixture')['Location'])
+
     def test_closed_registration_requires_password_and_confirms_once(self):
         ticket,state=self.ready()
         self.assertEqual(self.post('complete',{'result':ticket}).data['requires_binding'],True)

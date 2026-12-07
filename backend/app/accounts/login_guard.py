@@ -193,6 +193,28 @@ class LoginGuardMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
     def __call__(self, request):
+        # Snapshot payloads are copied by the gateway, not submitted by a
+        # browser. Authenticate before parsing and keep them out of fingerprint
+        # extraction, which reads request.body with Django's small form limit.
+        if request.path == '/0x/user/share-bridge' and request.method == 'POST':
+            if not settings.GATEWAY_ADMIN_SECRET or not constant_time_compare(
+                    request.headers.get('Authorization', ''), 'Bearer ' + settings.GATEWAY_ADMIN_SECRET):
+                return JsonResponse({'message': '无效的服务认证'}, status=401)
+            try:
+                size = int(request.META.get('CONTENT_LENGTH', '0'))
+            except (TypeError, ValueError):
+                size = 0
+            if not 0 < size <= 46 * 1024 * 1024:
+                return JsonResponse({'message': '分享数据大小无效'}, status=413)
+            from io import BytesIO
+            body = request.read(size + 1)
+            if len(body) != size:
+                return JsonResponse({'message': '分享数据未完整传输'}, status=400)
+            request._body = body
+            request._stream = BytesIO(body)
+            return self.get_response(request)
+        if request.method in ('GET', 'HEAD') and request.path.startswith('/0x/user/public-share/'):
+            return self.get_response(request)
         # Internal guard calls are authenticated by the shared service secret.
         if (request.path == "/0x/user/login-guard" or
                 (request.path == "/0x/user/version-cfg" and request.headers.get("X-Mirror-Healthcheck") == "1")) and constant_time_compare(

@@ -40,6 +40,28 @@
       </details>
     </t-card>
 
+    <t-card :title="t('模型频率与限制')" bordered>
+      <div class="security-status">
+        <div>
+          <div class="status-title">{{ t('限制方式') }}</div>
+          <div class="status-description">{{ t('总限制：同一镜像用户在全部绑定账号上的同一模型共用额度。分账号限制：每个上游账号独立配置和计数。') }}</div>
+          <div class="status-description">{{ t('具体模型权限与次数在用户管理中配置。旧版升级保留分账号模式。') }}</div>
+        </div>
+        <t-select v-model="selectedModelMode" style="width: 180px; flex: none" :disabled="!modelModeLoaded || !modelCanChange || modelModeSaving" @change="requestModelModeChange">
+          <t-option value="total" :label="t('总限制')" />
+          <t-option value="account" :label="t('分账号限制')" />
+        </t-select>
+      </div>
+      <p v-if="modelModeLoaded && !modelCanChange" class="status-description">{{ t('仅超级管理员可以切换全站模型限制方式') }}</p>
+    </t-card>
+    <t-dialog v-model:visible="modelModeConfirm" :header="t('确认切换模型限制方式')" :confirm-btn="{ loading: modelModeSaving }" @confirm="saveModelMode" @close="cancelModelModeChange">
+      <p>{{ t('切换后将清理全部用户原有的模型访问及频率规则，旧模式的额度计数不再沿用，需要重新配置。已配置规则的用户需重新进入对话。') }}</p>
+      <p>{{ t('号池绑定、MCP、Skills、聊天记录、图片和文件会保留。') }}</p>
+    </t-dialog>
+
+    <LinuxDOConnection />
+    <AccountPasswordCard />
+
     <t-card :title="t('登录人机验证')" :subtitle="t('此设置由运行环境控制，修改后需要重启服务')" bordered>
       <div class="security-status">
         <div>
@@ -80,6 +102,8 @@
 import { ref, onMounted } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import request from '@/api/request'
+import LinuxDOConnection from '@/components/LinuxDOConnection.vue'
+import AccountPasswordCard from '@/components/AccountPasswordCard.vue'
 import { useWorkspaceCopy } from '@/pages/account/workspace-copy'
 
 const { t } = useWorkspaceCopy()
@@ -98,8 +122,49 @@ const loaded = ref(false)
 const saving = ref(false)
 const saved = ref(false)
 const turnstileCfg = ref({ enabled: false, siteKeyConfigured: false })
+const modelMode = ref('account')
+const selectedModelMode = ref('account')
+const modelModeRevision = ref('')
+const modelModeLoaded = ref(false)
+const modelCanChange = ref(false)
+const modelModeSaving = ref(false)
+const modelModeConfirm = ref(false)
+
+function requestModelModeChange() {
+  if (selectedModelMode.value !== modelMode.value) modelModeConfirm.value = true
+}
+function cancelModelModeChange() {
+  modelModeConfirm.value = false
+  selectedModelMode.value = modelMode.value
+}
+async function loadModelMode() {
+  const data = await request('/0x/user/model-limit-mode')
+  if (!data) return
+  modelMode.value = selectedModelMode.value = data.mode
+  modelModeRevision.value = data.revision
+  modelCanChange.value = Boolean(data.can_change)
+  modelModeLoaded.value = true
+}
+async function saveModelMode() {
+  modelModeSaving.value = true
+  try {
+    const data = await request('/0x/user/model-limit-mode', 'POST', {
+      mode: selectedModelMode.value, revision: modelModeRevision.value, confirm_clear: true
+    })
+    if (data) {
+      modelMode.value = selectedModelMode.value = data.mode
+      modelModeRevision.value = data.revision
+      modelModeConfirm.value = false
+      MessagePlugin.success(data.message)
+    } else {
+      cancelModelModeChange()
+      await loadModelMode()
+    }
+  } finally { modelModeSaving.value = false }
+}
 
 onMounted(async () => {
+  void loadModelMode()
   const [data, versionResponse] = await Promise.all([
     request('/0x/user/access-control'),
     fetch('/0x/user/version-cfg').then(response => response.json()).catch(() => null)

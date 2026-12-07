@@ -4,6 +4,7 @@
       :connections="connections"
       :loading="loading"
       :busy="busy"
+      :can-connect="canConnect"
       :open-label="admin ? '查看详情' : '进入'"
       :connect-label="admin ? '录入连接' : '发起连接'"
       :empty-description="admin ? '录入后可查看账号与工作区的连接状态。' : undefined"
@@ -12,6 +13,8 @@
       @reconnect="reconnect"
       @disconnect="askToDisconnect"
     />
+
+    <p v-if="!canConnect && !dialogOnly" role="status">管理员已关闭个人自动化链接，已有连接与分配的账号照常使用。</p>
 
     <t-button v-if="!dialogOnly" variant="text" :disabled="busy" @click="cancelPending">取消未完成登录</t-button>
 
@@ -39,6 +42,7 @@
         <template v-if="overwriteEmail"><p>已存在 {{ overwriteEmail }}。是否覆盖上游账号的登录凭据？</p><t-button variant="outline" @click="closeEmbeddedLogin">保留原账号</t-button><t-button theme="primary" :loading="loginCompleting" @click="completeEmbeddedLogin(true)">确认覆盖</t-button></template>
         <t-button v-else-if="loginPageFailed" variant="outline" :loading="busy" @click="retryEmbeddedLogin">重新打开</t-button>
         <t-button v-else-if="loginError" variant="outline" :loading="loginCompleting" @click="completeEmbeddedLogin">重试确认</t-button>
+        <t-button v-else variant="outline" :loading="loginCompleting" @click="completeEmbeddedLogin">检查并完成连接</t-button>
         <t-button variant="outline" :disabled="loginCompleting" @click="closeEmbeddedLogin">取消登录</t-button>
       </footer>
     </dialog>
@@ -88,7 +92,7 @@ import request from '@/api/request'
 import { useUserStore } from '@/store/user'
 import ExternalConnectionsCard from './components/ExternalConnectionsCard.vue'
 import { connectionStatusLabels, formatConnectionTime, type ExternalConnection } from './connection-details'
-import { isEmbeddedLoginCompletion } from './embedded-login'
+import { createEmbeddedLoginMonitor, isEmbeddedLoginCompletion } from './embedded-login'
 
 const props = defineProps<{ admin?: boolean; dialogOnly?: boolean }>()
 const userStore = useUserStore()
@@ -103,6 +107,7 @@ const router = useRouter()
 const connections = ref<ExternalConnection[]>([])
 const loading = ref(false)
 const busy = ref(false)
+const canConnect = ref(true)
 const page = ref<HTMLElement | null>(null)
 const dialog = ref<HTMLDialogElement | null>(null)
 const dialogMode = ref<'details' | 'disconnect' | null>(null)
@@ -119,6 +124,21 @@ const frameLoading = ref(false)
 const loginCompleting = ref(false)
 const loginError = ref('')
 const loginPageFailed = ref(false)
+const loginMonitor = createEmbeddedLoginMonitor({
+  async probe() {
+    const flow = loginFlow.value
+    if (!flow) return null
+    const result = await request('/0x/chatgpt/web-login', 'POST', {
+      action: 'status', pool: activePool.value, flow,
+    }, { timeoutMs: 10000, quiet: true })
+    if (flow !== loginFlow.value) return null
+    return result?.status === 'ready' ? 'ready' : result?.status === 'pending' ? 'pending' : null
+  },
+  ready() { void completeEmbeddedLogin() },
+  unavailable() { loginError.value = '暂时无法确认登录状态，可点击重试确认；当前登录过程仍会保留。' },
+  expired() { loginError.value = '登录事务已到期，请重新打开官网登录。'; loginPageFailed.value = true },
+  paused() { return loginCompleting.value || loginPageFailed.value || Boolean(overwriteEmail.value) },
+})
 let loginPageObserver: MutationObserver | null = null
 let loginTarget: { id?: string; accountId?: number } | null = null
 let loginReturnFocus: HTMLElement | null = null
@@ -133,6 +153,7 @@ async function loadConnections() {
   loading.value = true
   try {
     const result = await request(`/0x/chatgpt/web-login?pool=${Boolean(admin.value)}`)
+    if (result) canConnect.value = result.can_connect !== false
     if (result) connections.value = (result.connections || []).map((item: any): ExternalConnection => ({
       id: item.id, label: item.label, workspace: item.workspace, pool: Boolean(item.pool),
       status: item.status === 'reauth_required' ? 'needs-reconnect' : item.status === 'temporary_error' ? 'unavailable' : 'connected',
@@ -142,7 +163,7 @@ async function loadConnections() {
 }
 async function startConnection(id?: string, accountId?: number) {
   activePool.value = id ? Boolean(connections.value.find(item => item.id === id)?.pool ?? admin.value) : Boolean(admin.value)
-  if (busy.value || loginFlow.value) return
+  if (!canConnect.value || busy.value || loginFlow.value) return
   busy.value = true
   try {
     const result = await request('/0x/chatgpt/web-login', 'POST', { action: 'start', pool: activePool.value, id: id || '', embedded: true,
@@ -159,11 +180,13 @@ async function startConnection(id?: string, accountId?: number) {
       loginUrl.value = result.authorize_url
       await nextTick()
       loginDialog.value?.showModal()
+      loginMonitor.start(Number(result.expires_in) || 1200)
     }
   } finally { busy.value = false }
 }
 
 function clearEmbeddedLogin() {
+  loginMonitor.stop()
   loginPageObserver?.disconnect()
   loginPageObserver = null
   loginTarget = null
@@ -183,6 +206,7 @@ function clearEmbeddedLogin() {
 }
 function onEmbeddedFrameLoad() {
   frameLoading.value = false
+  loginMonitor.checkNow()
   loginPageObserver?.disconnect()
   loginPageObserver = null
   try {
@@ -229,8 +253,11 @@ async function completeEmbeddedLogin(confirmed: unknown = false) {
   if (!loginFlow.value || loginCompleting.value) return
   loginCompleting.value = true
   loginError.value = ''
+  const flow = loginFlow.value
+  loginMonitor.stop()
   try {
-    const result = await request('/0x/chatgpt/web-login', 'POST', { action: 'complete', pool: activePool.value, flow: loginFlow.value, overwrite_token: overwriteToken.value })
+    const result = await request('/0x/chatgpt/web-login', 'POST', { action: 'complete', pool: activePool.value, flow, overwrite_token: overwriteToken.value }, { timeoutMs: 25000 })
+    if (flow !== loginFlow.value) return
     if (result?.status === 'overwrite_required') {
       overwriteToken.value = result.overwrite_token
       overwriteEmail.value = result.email
@@ -240,7 +267,12 @@ async function completeEmbeddedLogin(confirmed: unknown = false) {
       await loadConnections()
       emit('changed')
     } else {
-      loginError.value = result?.status === 'pending' ? '官网尚未完成登录，请继续在上方操作。' : '连接确认未完成，可以重试确认。'
+      if (result?.status === 'pending') {
+        loginError.value = '官网尚未完成登录，请继续在上方操作。'
+        loginMonitor.start()
+      } else {
+        loginError.value = result?.message || '连接确认未完成，可点击重试确认。无需重新输入邮箱或验证码。'
+      }
     }
   } finally { loginCompleting.value = false }
 }
@@ -324,6 +356,7 @@ onMounted(async () => {
   await loadConnections()
 })
 onBeforeUnmount(() => {
+  loginMonitor.stop()
   loginPageObserver?.disconnect()
   window.removeEventListener('message', onEmbeddedLoginMessage)
   const flow = loginFlow.value

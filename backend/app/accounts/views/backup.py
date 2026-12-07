@@ -17,7 +17,7 @@ from rest_framework.views import APIView
 
 from app.permissions import IsSuperUser
 
-from app.accounts.models import Announcement, User, VisitLog, LoginSession, OAuthIdentity, OAuthFlow, RetiredUsername
+from app.accounts.models import Announcement, User, VisitLog, LoginSession, OAuthIdentity, OAuthFlow, RetiredUsername, SharedSnapshot, SharedSnapshotAsset, ModelAccessConfig, OfficialShareWithdrawal
 from app.chatgpt.models import ChatgptAccount, ChatgptCar
 from app.fields import decrypt_value, encrypt_value
 from app.utils import req_gateway
@@ -57,9 +57,23 @@ def _permission_key(permission):
 
 
 def _export_django_data():
+    from app.accounts.views.model_policy import configuration
+    model_config = configuration()
     groups = Group.objects.prefetch_related("permissions__content_type").order_by("id")
     users = User.objects.prefetch_related("groups", "user_permissions__content_type").order_by("id")
     return {
+        "model_access_config": {"mode": model_config.mode, "revision": model_config.revision},
+        "shared_snapshots": [dict(id=str(item.pk), owner_username=item.owner.username,
+            token=item.token, token_hash=item.token_hash, title=item.title,
+            source_conversation=item.source_conversation, public_prefix=item.public_prefix,
+            content=item.content, created_at=_iso(item.created_at), expires_at=_iso(item.expires_at),
+            revoked_at=_iso(item.revoked_at), official_share_id=item.official_share_id,
+            official_cleanup_pending=item.official_cleanup_pending, official_retry_at=_iso(item.official_retry_at)) for item in SharedSnapshot.objects.select_related("owner")],
+        "official_share_withdrawals": [dict(share_id=item.share_id, credentials=item.credentials, retry_at=_iso(item.retry_at))
+            for item in OfficialShareWithdrawal.objects.all()],
+        "shared_snapshot_assets": [dict(id=str(item.pk), snapshot_id=str(item.snapshot_id),
+            filename=item.filename, content_type=item.content_type, content=item.content,
+            size_bytes=item.size_bytes) for item in SharedSnapshotAsset.objects.all()],
         "retired_usernames": [{"name": item.name, "retired_at": _iso(item.retired_at)} for item in RetiredUsername.objects.order_by("name")],
         "groups": [
             {
@@ -102,6 +116,8 @@ def _export_django_data():
                 "hide_chat_work_toggle": user.hide_chat_work_toggle,
                 "hide_library": user.hide_library,
                 "hide_suggestions": user.hide_suggestions,
+                "allow_personal_automation": user.allow_personal_automation,
+                "allow_sharing": user.allow_sharing,
                 "allow_admin_view_conversation_titles": user.allow_admin_view_conversation_titles,
                 "groups": list(user.groups.values_list("name", flat=True)),
                 "user_permissions": [
@@ -287,6 +303,13 @@ def _restore_complete_django(payload):
     }
 
     with transaction.atomic():
+        model_config = payload.get("model_access_config", {"mode": "account", "revision": "legacy"})
+        if (not isinstance(model_config, dict) or model_config.get("mode") not in ("account", "total")
+                or not isinstance(model_config.get("revision"), str)
+                or not re.fullmatch(r"legacy|[a-f0-9]{32}", model_config["revision"])
+                or (model_config["mode"] == "total" and model_config["revision"] == "legacy")):
+            raise ValidationError({"archive": "模型限制方式备份无效"})
+        ModelAccessConfig.objects.update_or_create(pk=1, defaults=model_config)
         LogEntry.objects.all().delete()
         Announcement.objects.all().delete()
         Token.objects.all().delete()
@@ -336,6 +359,40 @@ def _restore_complete_django(payload):
             user.groups.set(_resolve_named_items(group_names, groups, "用户组"))
             user.user_permissions.set(_resolve_named_items(permission_keys, permissions, "权限"))
             users[user.username] = user
+
+        # Optional collections keep pre-snapshot backups importable.
+        snapshots = payload.get("shared_snapshots", [])
+        assets = payload.get("shared_snapshot_assets", [])
+        if not isinstance(snapshots, list) or not isinstance(assets, list):
+            raise ValidationError({"archive": "分享快照备份无效"})
+        snapshot_ids = set()
+        for raw in snapshots:
+            data = dict(raw)
+            owner = data.pop("owner_username", None)
+            if owner not in users:
+                raise ValidationError({"archive": "分享所属用户不存在"})
+            for name in ("expires_at", "revoked_at", "official_retry_at"):
+                data[name] = _parse_datetime(data.get(name))
+            created = _parse_datetime(data.pop("created_at", None), fallback=timezone.now())
+            item = SharedSnapshot.objects.create(owner=users[owner], **data)
+            SharedSnapshot.objects.filter(pk=item.pk).update(created_at=created)
+            snapshot_ids.add(str(item.pk))
+        for raw in assets:
+            data = dict(raw)
+            if data.get("snapshot_id") not in snapshot_ids:
+                raise ValidationError({"archive": "分享文件所属快照不存在"})
+            SharedSnapshotAsset.objects.create(**data)
+
+        from app.accounts.models import OfficialShareWithdrawal
+        for raw in payload.get("official_share_withdrawals", []):
+            data = dict(raw)
+            data['retry_at'] = _parse_datetime(data.get('retry_at'), fallback=timezone.now())
+            OfficialShareWithdrawal.objects.update_or_create(share_id=data.pop('share_id'), defaults=data)
+
+        # Re-imported publications remain managed by their restored records.
+        # A user-cascade during replacement may have queued the same IDs.
+        OfficialShareWithdrawal.objects.filter(share_id__in=SharedSnapshot.objects.filter(
+            official_share_id__isnull=False).values_list('official_share_id', flat=True)).delete()
 
         identities = payload.get("oauth_identities", [])
         if not isinstance(identities, list):

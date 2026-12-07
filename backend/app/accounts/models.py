@@ -7,6 +7,7 @@ from django.db import models, transaction
 from django.db.models import Q
 from django.utils import timezone
 from app.chatgpt.models import ChatgptAccount
+from app.fields import EncryptedJSONField, EncryptedTextField
 
 
 class User(AbstractUser):
@@ -41,6 +42,8 @@ class User(AbstractUser):
     hide_chat_work_toggle = models.BooleanField(default=False, verbose_name="隐藏聊天/工作切换栏")
     hide_library = models.BooleanField(default=False, verbose_name="隐藏资料库")
     hide_suggestions = models.BooleanField(default=False, verbose_name="隐藏建议")
+    allow_personal_automation = models.BooleanField(default=True, verbose_name="允许个人自动化链接")
+    allow_sharing = models.BooleanField(default=True, verbose_name="允许创建分享链接")
     allow_admin_view_conversation_titles = models.BooleanField(
         default=False,
         verbose_name="允许管理员查看对话标题",
@@ -50,6 +53,12 @@ class User(AbstractUser):
     def can_use_multiple_sessions(self):
         return bool(self.allow_multiple_sessions and not self.is_staff and not self.is_superuser
                     and self.username not in (settings.ADMIN_USERNAME, settings.FREE_ACCOUNT_USERNAME))
+
+
+class ModelAccessConfig(models.Model):
+    """One site mode; legacy installs retain account-scoped counters until switched."""
+    mode = models.CharField(max_length=12, default="account", choices=(("account", "分账号限制"), ("total", "总限制")))
+    revision = models.CharField(max_length=32, default="legacy")
 
 
 class LoginSession(models.Model):
@@ -66,6 +75,38 @@ class LoginSession(models.Model):
 
     def __str__(self):
         return self.key
+
+
+class SharedSnapshot(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="shared_snapshots")
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    token = EncryptedTextField()
+    title = models.CharField(max_length=300)
+    source_conversation = models.CharField(max_length=128)
+    public_prefix = models.CharField(max_length=128, blank=True)
+    content = EncryptedJSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    official_share_id = models.CharField(max_length=36, null=True, blank=True, unique=True)
+    official_cleanup_pending = models.BooleanField(default=False)
+    official_retry_at = models.DateTimeField(null=True, blank=True)
+
+
+class SharedSnapshotAsset(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    snapshot = models.ForeignKey(SharedSnapshot, on_delete=models.CASCADE, related_name="assets")
+    filename = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=100)
+    content = EncryptedTextField()
+    size_bytes = models.PositiveIntegerField()
+
+
+class OfficialShareWithdrawal(models.Model):
+    share_id = models.CharField(max_length=36, primary_key=True)
+    credentials = EncryptedJSONField(default=dict)
+    retry_at = models.DateTimeField(default=timezone.now)
 
 
 class VisitorSession(models.Model):

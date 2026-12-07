@@ -85,6 +85,8 @@ class AddUserAccountSerializer(serializers.Serializer):
     hide_chat_work_toggle = serializers.BooleanField(required=False)
     hide_library = serializers.BooleanField(required=False)
     hide_suggestions = serializers.BooleanField(required=False)
+    allow_personal_automation = serializers.BooleanField(required=False)
+    allow_sharing = serializers.BooleanField(required=False)
 
     def validate_password(self, value):
         if not value:
@@ -110,7 +112,10 @@ class UserCapabilityPolicySerializer(serializers.Serializer):
 
 
 class UserModelPolicySerializer(serializers.Serializer):
-    account_id = serializers.IntegerField(min_value=1)
+    account_id = serializers.IntegerField(min_value=1, required=False)
+    mode = serializers.ChoiceField(choices=["account", "total"], required=False)
+    revision = serializers.CharField(max_length=32, required=False)
+    inventory_tokens = serializers.ListField(child=serializers.CharField(max_length=180000), max_length=500, required=False, default=list)
     model_allowed_ids = serializers.ListField(
         child=serializers.CharField(max_length=200), allow_empty=True, max_length=500
     )

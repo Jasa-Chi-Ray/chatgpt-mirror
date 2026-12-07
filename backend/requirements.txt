@@ -13,3 +13,4 @@ sqlparse==0.6.0
 urllib3==2.8.0
 wheel==0.46.2
 django-crontab==0.7.1
+
