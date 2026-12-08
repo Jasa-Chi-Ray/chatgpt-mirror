@@ -8,7 +8,7 @@
 
 ChatGPT Mirror is a web mirror of ChatGPT for personal learning and research. You can manage multiple ChatGPT accounts and account pools from one dashboard. Each mirror user has their own conversations, projects, and Library files.
 
-**[Docker Compose quick start](#deploy-chatgpt-mirror-with-docker-compose)** · [Screenshots and demos](#screenshots-and-demos) · [Accounts and account pools](#manage-chatgpt-accounts-and-account-pools) · [简体中文](./README.md)
+**[Docker Compose quick start](#deploy-chatgpt-mirror-with-docker-compose)** · [Screenshots and demos](#screenshots-and-demos) · [Accounts and account pools](#manage-chatgpt-accounts-and-account-pools) · [简体中文](./README.md) · [Try it free on our demo site](https://gpt.mirror-demo.top/)
 
 </div>
 
