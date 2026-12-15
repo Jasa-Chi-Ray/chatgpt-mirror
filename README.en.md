@@ -335,4 +335,4 @@ The project is for personal learning, research, and other non-commercial uses on
 
 ## Star history
 
-![GitHub star history for ChatGPT Mirror](./imageandvideo/star-history-2026123.png)
+![GitHub star history for ChatGPT Mirror](./imageandvideo/star-history-20261215.png)

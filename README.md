@@ -339,4 +339,4 @@ chatgpt-mirror/
 
 ## Star 历史
 
-![ChatGPT Mirror 在 GitHub 上的 Star 数量历史](./imageandvideo/star-history-2026123.png)
+![ChatGPT Mirror 在 GitHub 上的 Star 数量历史](./imageandvideo/star-history-20261215.png)
