@@ -21,7 +21,7 @@ def digest(value):
 
 
 def policy_digest(user):
-    return digest(json.dumps({
+    policy = {
         "pools": user.gptcar_list, "models": user.model_limit,
         "isolation": user.isolated_session, "force_chat": user.force_chat_mode,
         "allow_multiple_sessions": user.allow_multiple_sessions,
@@ -33,7 +33,10 @@ def policy_digest(user):
         "mcp_allowlist": user.mcp_allowlist, "skills_allowlist": user.skills_allowlist,
         "daily_quota": user.daily_quota, "monthly_quota": user.monthly_quota,
         "staff": user.is_staff, "superuser": user.is_superuser,
-    }, sort_keys=True, separators=(",", ":")))
+    }
+    if user.unified_model_limits:
+        policy["unified_model_limits"] = user.unified_model_limits
+    return digest(json.dumps(policy, sort_keys=True, separators=(",", ":")))
 
 
 def capability_aliases(user, field):
@@ -48,7 +51,7 @@ def capability_aliases(user, field):
     return aliases
 
 
-def account_model_policy(user, account, config=None):
+def _legacy_account_model_policy(user, account, config=None):
     from app.accounts.views.model_policy import configuration
     config = config or configuration()
     for item in user.model_policies or []:
@@ -64,6 +67,8 @@ def account_model_policy(user, account, config=None):
             str(model.get("id") or "").strip().lower(): {
                 "hour_window_hours": max(1, int(model.get("hour_window_hours") or 1)),
                 "hour_limit": int(model.get("hour_limit") or model.get("hourly_limit") or 0),
+                "day_window_days": max(1, int(model.get("day_window_days") or 1)),
+                "day_limit": int(model.get("day_limit") or 0),
                 "week_limit": int(model.get("week_limit") or 0),
                 "month_limit": int(model.get("month_limit") or 0),
                 "counter_scope": ("" if config.revision == "legacy" else
@@ -79,6 +84,37 @@ def account_model_policy(user, account, config=None):
             "model_rate_limits": rate_limits,
         }
     return {"model_isolation": False, "model_allowed_ids": [], "model_rate_limits": {}}
+
+
+ALL_MODELS_RATE_KEY = "__all_models__"
+
+
+def legacy_model_blocklist(user):
+    unified = user.unified_model_limits or {}
+    # Older saved policies keep their effective permissions until explicitly
+    # re-saved through the unified editor. Never widen access during an upgrade.
+    if isinstance(unified.get("models"), list) and unified.get("legacy_blocklist_superseded") is True:
+        return []
+    return [item for item in (user.model_limit or []) if isinstance(item, str)]
+
+
+def account_model_policy(user, account, config=None):
+    policy = _legacy_account_model_policy(user, account, config)
+    unified = user.unified_model_limits or {}
+    if isinstance(unified.get("models"), list):
+        models = unified["models"]
+        policy = {"model_isolation": True,
+                  "model_allowed_ids": [item["id"] for item in models],
+                  "model_rate_limits": {item["id"]: {**item,
+                      "counter_scope": f"model:user:{user.pk}:unified",
+                      "legacy_scopes": unified.get("legacy_scopes", []),
+                  } for item in models}}
+    overall = unified.get("overall")
+    if isinstance(overall, dict):
+        policy["model_rate_limits"][ALL_MODELS_RATE_KEY] = {
+            **overall, "counter_scope": f"model:user:{user.pk}:all",
+        }
+    return policy
 
 
 def account_model_policies_by_username(user, accounts):

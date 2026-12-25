@@ -36,7 +36,7 @@
       </aside>
       <section class="account-workspace" aria-labelledby="workspace-title">
         <header class="workspace-header">
-          <h1 id="workspace-title"><span :key="language" class="language-heading">{{ pageTitle }}</span></h1>
+          <h1 id="workspace-title" :class="{ 'workspace-model-heading': route.name === 'ModelProviders' }"><t-icon v-if="route.name === 'ModelProviders'" name="layers" aria-hidden="true" /><span :key="language" class="language-heading">{{ pageTitle }}</span></h1>
           <div class="workspace-controls">
             <LanguageSwitch class="workspace-language" :label="preferenceCopy.language" />
             <button type="button" class="workspace-icon" :aria-label="theme === 'light' ? preferenceCopy.switchToDark : preferenceCopy.switchToLight" :aria-disabled="themeBusy" @click="toggleTheme">
@@ -144,6 +144,7 @@ const adminNavigation = [
   { to: '/account/proxy', icon: 'internet', label: '代理' },
   { to: '/account/scripts', icon: 'code', label: '脚本' },
   { to: '/account/access', icon: 'secured', label: '访问与安全' },
+  { to: '/account/models', icon: 'layers', label: '第三方模型添加' },
   { to: '/account/political-moderation', icon: 'secured', label: '政治内容屏蔽' }
 ]
 const navigation = computed(() => workspaceAdmin.value
@@ -271,6 +272,8 @@ const handleUserAction = async (data: { value: string }) => {
   border-bottom: 1px solid var(--app-border);
 }
 .workspace-header h1 { font-size: clamp(21px, 2.45vw, 29px); font-weight: 660; letter-spacing: -.034em; line-height: 1.2; overflow-wrap: anywhere; }
+.workspace-header .workspace-model-heading { display: flex; align-items: center; gap: 10px; }
+.workspace-model-heading :deep(.t-icon) { flex: 0 0 auto; font-size: .85em; }
 .workspace-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .workspace-icon { display: grid; place-items: center; background: transparent; color: var(--app-text); cursor: pointer; width: 36px; height: 36px; flex: 0 0 auto; border: 1px solid var(--app-border); border-radius: 8px; }
 .workspace-icon:hover { color: var(--app-action); border-color: var(--app-action); }

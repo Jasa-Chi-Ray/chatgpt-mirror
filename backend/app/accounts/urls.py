@@ -9,6 +9,8 @@ from app.accounts.views import BatchUserActionView, CurrentUserView, ChangePassw
 from app.accounts.views import ConversationTitlePrivacyView, UserConversationStatisticsView, UserSessionRevokeView
 from app.accounts.views import UserCapabilityPolicyView, UserModelPolicyView
 from app.accounts.views.model_policy import ModelLimitModeView
+from app.accounts.views.unified_limits import UnifiedModelLimitsView, UnifiedModelInventoryView
+from app.accounts.views.model_providers import ModelProviderConfigView, GatewayProviderConfigView, GatewayProviderPolicyView, GatewayProviderContextView
 from app.accounts.views.login import AccountLogin, AccountLogout, UserFreeLoginView, AccountRegister, ConfirmLogin, GatewayLogoutView, LoginStatusView, LoginGuardView
 from app.accounts.session_authority import GatewayAuthorizationView
 from app.accounts.views.cfg import VersionConfig, AccessControlView, PoliticalModerationConfigView, PoliticalModerationTestView
@@ -19,6 +21,10 @@ from app.accounts.views.linuxdo import (LinuxDOStartView, LinuxDOCallbackView,
     LinuxDOCompleteView, LinuxDOBindLoginView, LinuxDOConnectionView)
 
 urlpatterns = [
+    path("model-providers", ModelProviderConfigView.as_view()),
+    path("gateway-model-providers", GatewayProviderConfigView.as_view()),
+    path("gateway-model-provider-context", GatewayProviderContextView.as_view()),
+    path("gateway-model-provider-policy", GatewayProviderPolicyView.as_view()),
     path("shares", ShareManagementView.as_view()),
     path("shares/<uuid:share_id>", ShareManagementView.as_view()),
     path("shares/<uuid:share_id>/record", ShareRecordDeleteView.as_view()),
@@ -53,6 +59,9 @@ urlpatterns = [
     path("logout", AccountLogout.as_view()),
     path("visit-log", VisitLogView.as_view()),
     path("model-limit-mode", ModelLimitModeView.as_view()),
+    path("unified-model-limits", UnifiedModelLimitsView.as_view()),
+    path("unified-model-limits/inventory/<int:account_id>", UnifiedModelInventoryView.as_view()),
+    path("<int:user_id>/unified-model-limits", UnifiedModelLimitsView.as_view()),
     path("access-control", AccessControlView.as_view()),
     path("political-moderation", PoliticalModerationConfigView.as_view()),
     path("political-moderation/test", PoliticalModerationTestView.as_view()),

@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from django.conf import settings
+from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
@@ -14,6 +15,7 @@ class WebLoginTests(TestCase):
     url = "/0x/chatgpt/web-login"
 
     def setUp(self):
+        cache.clear()
         self.user = User.objects.create_user(username="connect-member", password="test-password")
         self.admin = User.objects.create_user(username="connect-admin", password="test-password", is_staff=True)
         self.client = APIClient()

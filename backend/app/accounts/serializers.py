@@ -21,6 +21,12 @@ class ShowVisitLogModelSerializer(serializers.ModelSerializer):
 
 
 class ShowUserAccountModelSerializer(serializers.ModelSerializer):
+    unified_model_limits_configured = serializers.SerializerMethodField()
+
+    def get_unified_model_limits_configured(self, obj):
+        policy = obj.unified_model_limits or {}
+        return isinstance(policy.get("models"), list) or any(
+            (policy.get("overall") or {}).get(key) for key in ("hour_limit", "day_limit", "week_limit", "month_limit"))
     file_isolation = serializers.BooleanField(read_only=True, default=True)
     is_admin = serializers.SerializerMethodField()
     last_login = serializers.DateTimeField(format="%Y-%m-%d %H:%M")
@@ -60,7 +66,7 @@ class ShowUserAccountModelSerializer(serializers.ModelSerializer):
             "password", "is_superuser", "first_name", "last_name", "email", "is_staff",
             "groups", "user_permissions", "capability_account_id",
             "capability_policy_initialized", "mcp_allowlist", "skills_allowlist",
-            "model_policies",
+            "model_policies", "unified_model_limits",
         )
         # fields = "__all__"
 
@@ -136,13 +142,15 @@ class UserModelPolicySerializer(serializers.Serializer):
             for key, default, maximum in (
                 ("hour_window_hours", 1, 8760),
                 ("hour_limit", 0, 100000),
+                ("day_window_days", 1, 365),
+                ("day_limit", 0, 100000),
                 ("week_limit", 0, 100000),
                 ("month_limit", 0, 100000),
             ):
                 raw_value = raw_limits.get(key, default)
                 if isinstance(raw_value, bool) or not isinstance(raw_value, int):
                     raise serializers.ValidationError(f"{model_id} 的 {key} 必须是整数")
-                minimum = 1 if key == "hour_window_hours" else 0
+                minimum = 1 if key in ("hour_window_hours", "day_window_days") else 0
                 if raw_value < minimum or raw_value > maximum:
                     raise serializers.ValidationError(f"{model_id} 的 {key} 超出允许范围")
                 limits[key] = raw_value

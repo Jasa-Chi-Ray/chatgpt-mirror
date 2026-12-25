@@ -45,7 +45,7 @@
         <div>
           <div class="status-title">{{ t('限制方式') }}</div>
           <div class="status-description">{{ t('总限制：同一镜像用户在全部绑定账号上的同一模型共用额度。分账号限制：每个上游账号独立配置和计数。') }}</div>
-          <div class="status-description">{{ t('具体模型权限与次数在用户管理中配置。旧版升级保留分账号模式。') }}</div>
+          <div class="status-description">{{ t('用户管理的统一限制可分别配置所有模型总次数与单模型次数。此处仅控制旧版规则，已保存的统一规则不受切换影响。') }}</div>
         </div>
         <t-select v-model="selectedModelMode" style="width: 180px; flex: none" :disabled="!modelModeLoaded || !modelCanChange || modelModeSaving" @change="requestModelModeChange">
           <t-option value="total" :label="t('总限制')" />

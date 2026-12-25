@@ -48,7 +48,9 @@ def normalize_usage(data):
                 models.append({"model": str(name)[:100], "available": entry.get("available") if type(entry.get("available")) is bool else None,
                     "available_at": entry.get("available_at") if type(entry.get("available_at")) is int else None})
                 rate(str(name)[:100], entry)
-    used = max((item["used_percent"] for item in windows if item["name"] != "code_review"), default=None)
+    # Only the shared allowance determines the account meter. Exhausting a
+    # separate model/feature must not hide remaining shared usage or Instant.
+    used = max((item["used_percent"] for item in windows if item["name"] == "overall"), default=None)
     state = "unknown" if used is None else "full" if used >= 95 else "busy" if used >= 60 else "idle"
     return {"source": "upstream", "state": state, "used_percent": used,
         "remaining_percent": None if used is None else round(100-used, 1), "windows": windows, "models": models}
@@ -56,11 +58,22 @@ def normalize_usage(data):
 
 def public_usage(account, detailed=False):
     data = account.usage_snapshot or {}
+    # Re-project old stored snapshots on read so upgrades do not keep displaying
+    # an exhausted model as an exhausted account until the next hourly poll.
+    if isinstance(data.get("windows"), list):
+        data = dict(data)
+        used = max((percent(item.get("used_percent")) for item in data["windows"]
+                    if isinstance(item, dict) and item.get("name") == "overall"
+                    and percent(item.get("used_percent")) is not None), default=None)
+        data.update(used_percent=used, remaining_percent=None if used is None else round(100-used, 1),
+                    state="unknown" if used is None else "full" if used >= 95 else "busy" if used >= 60 else "idle")
     result = {key: data.get(key) for key in ("state", "used_percent", "remaining_percent")}
     result["state"] = result.get("state") or "unknown"
     result["checked_at"] = account.usage_checked_at
     result["next_check_at"] = account.usage_next_check_at or None
     result["stale"] = not account.usage_checked_at or int(time.time()) - account.usage_checked_at > 7200
+    result["shared_windows"] = [{key: item.get(key) for key in ("window", "used_percent", "reset_at", "window_seconds")}
+                                for item in (data.get("windows") or []) if isinstance(item, dict) and item.get("name") == "overall"]
     if detailed:
         result.update({"windows": data.get("windows", []), "models": data.get("models", []), "source": data.get("source"), "last_error": data.get("last_error", "")})
     return result

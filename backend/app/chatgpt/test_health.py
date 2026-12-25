@@ -2,6 +2,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.db import connection
+from django.core.cache import cache
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -14,6 +15,7 @@ from app.chatgpt.models import AccountHealthSettings, AccountHealthState, Chatgp
 
 class HealthSettingsTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.admin = User.objects.create_user(username="health-admin", is_superuser=True, is_staff=True)
         self.client.force_authenticate(self.admin)

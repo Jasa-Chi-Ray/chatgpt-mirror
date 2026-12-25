@@ -1,15 +1,19 @@
 <template>
   <div class="usage-meter" :class="{ 'usage-meter--stale': usage?.stale }">
-    <div class="usage-meter-heading"><span>{{ label }}</span><span>{{ measured ? `剩余 ${usage.remaining_percent}%` : '额度待同步' }}</span></div>
+    <div class="usage-meter-heading"><span>共享额度 · {{ label }}</span><span>{{ measured ? `剩余 ${usage.remaining_percent}%` : '额度待同步' }}</span></div>
     <div v-if="measured" class="usage-meter-track" role="progressbar" :aria-label="`账号繁忙程度：${label}`" :aria-valuenow="usage.used_percent" aria-valuemin="0" aria-valuemax="100">
       <span :style="{ width: `${usage.used_percent}%`, backgroundSize: `${usage.used_percent > 0 ? 10000 / usage.used_percent : 100}% 100%` }"></span>
     </div>
     <div v-else class="usage-meter-track usage-meter-track--unknown"></div>
     <small>{{ checkedText }}<template v-if="usage?.stale && usage?.checked_at"> · 等待同步</template></small>
+    <div v-for="(window, index) in sharedWindows" :key="`shared-${index}`" class="usage-meter-window">
+      <span>{{ windowLabel(window) }} · 剩余 {{ Math.round(Math.max(0, 100 - window.used_percent) * 10) / 10 }}%</span>
+      <span v-if="window.reset_at">{{ new Date(window.reset_at * 1000).toLocaleString() }} 重置</span>
+    </div>
     <details v-if="detailed && (usage?.windows?.length || usage?.models?.length)" @click.stop>
-      <summary>查看模型与额度窗口</summary>
+      <summary>查看单独模型与功能额度</summary>
       <div v-for="(window, index) in usage.windows" :key="`window-${index}`" class="usage-meter-detail">
-        {{ window.name }} · 已用 {{ window.used_percent }}%<template v-if="window.reset_at"> · {{ new Date(window.reset_at * 1000).toLocaleString() }} 重置</template>
+        {{ window.name === 'overall' ? '共享额度' : window.name === 'code_review' ? '代码审查' : window.name }} · {{ windowLabel(window) }} · 已用 {{ window.used_percent }}%<template v-if="window.reset_at"> · {{ new Date(window.reset_at * 1000).toLocaleString() }} 重置</template>
       </div>
       <div v-for="model in usage.models" :key="model.model" class="usage-meter-detail">
         {{ model.model }} · {{ model.available === true ? '可用' : model.available === false ? '额度已用完' : '待同步' }}
@@ -25,6 +29,14 @@ const now = ref(Math.floor(Date.now() / 1000))
 const measured = computed(() => typeof props.usage?.used_percent === 'number')
 const labels: Record<string, string> = { idle: '空闲', busy: '繁忙', full: '爆满', unknown: '待同步' }
 const label = computed(() => labels[props.usage?.state] || '待同步')
+const sharedWindows = computed(() => (props.usage?.shared_windows || []).filter((window: any) => typeof window.used_percent === 'number' && window.window !== 'blocked'))
+function windowLabel(window: any) {
+  const seconds = window.window_seconds
+  if (seconds === 604800) return '每周'
+  if (seconds === 18000) return '五小时'
+  if (typeof seconds === 'number' && seconds > 0) return seconds % 86400 === 0 ? `${seconds / 86400} 天` : `${Math.round(seconds / 3600)} 小时`
+  return '额度窗口'
+}
 const checkedText = computed(() => {
   if (!props.usage?.checked_at) return '尚未获取上游额度'
   const seconds = Math.max(0, now.value - props.usage.checked_at)
@@ -45,5 +57,6 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 .usage-meter details { font-size: 11px; }
 .usage-meter summary { cursor: pointer; }
 .usage-meter-detail { padding-block: 4px; overflow-wrap: anywhere; }
+.usage-meter-window { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; color: var(--app-text-muted, #777); font-size: 11px; }
 @media (prefers-reduced-motion: reduce) { .usage-meter-track > span { transition: none; } }
 </style>

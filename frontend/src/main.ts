@@ -2,7 +2,7 @@ import { createApp, defineComponent, h } from 'vue'
 import { createPinia } from 'pinia'
 import TDesign from 'tdesign-vue-next'
 import {
-  AddIcon, ChevronDownIcon, CloseIcon, CodeIcon, DashboardIcon, FileIcon, InternetIcon, NotificationIcon,
+  AddIcon, ChevronDownIcon, CloseIcon, CodeIcon, ControlPlatformIcon, DashboardIcon, FileIcon, InternetIcon, LayersIcon, LinkIcon, NotificationIcon,
   RootListIcon, SearchIcon, SecuredIcon, ServerIcon, UserAddIcon, UserCircleIcon, UserIcon,
 } from 'tdesign-icons-vue-next'
 import 'tdesign-vue-next/es/style/index.css'
@@ -15,9 +15,12 @@ const icons = {
   'chevron-down': ChevronDownIcon,
   close: CloseIcon,
   code: CodeIcon,
+  'control-platform': ControlPlatformIcon,
   dashboard: DashboardIcon,
   file: FileIcon,
   internet: InternetIcon,
+  layers: LayersIcon,
+  link: LinkIcon,
   notification: NotificationIcon,
   'root-list': RootListIcon,
   search: SearchIcon,

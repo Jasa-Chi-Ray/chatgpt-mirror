@@ -21,6 +21,8 @@ from app.accounts.models import Announcement, User, VisitLog, LoginSession, OAut
 from app.chatgpt.models import ChatgptAccount, ChatgptCar
 from app.fields import decrypt_value, encrypt_value
 from app.utils import req_gateway
+from app.accounts.model_providers import configuration as provider_configuration, validate_providers
+from app.accounts.models import ModelProviderConfig
 
 
 BACKUP_VERSION = 2
@@ -63,6 +65,8 @@ def _export_django_data():
     users = User.objects.prefetch_related("groups", "user_permissions__content_type").order_by("id")
     return {
         "model_access_config": {"mode": model_config.mode, "revision": model_config.revision},
+        "model_provider_config": {"providers": provider_configuration().providers,
+                                  "revision": provider_configuration().revision},
         "shared_snapshots": [dict(id=str(item.pk), owner_username=item.owner.username,
             token=item.token, token_hash=item.token_hash, title=item.title,
             source_conversation=item.source_conversation, public_prefix=item.public_prefix,
@@ -107,6 +111,7 @@ def _export_django_data():
                 "mcp_allowlist": user.mcp_allowlist,
                 "skills_allowlist": user.skills_allowlist,
                 "model_policies": user.model_policies,
+                "unified_model_limits": user.unified_model_limits,
                 "gptcar_list": user.gptcar_list,
                 "model_limit": user.model_limit,
                 "expired_date": _iso(user.expired_date),
@@ -310,6 +315,12 @@ def _restore_complete_django(payload):
                 or (model_config["mode"] == "total" and model_config["revision"] == "legacy")):
             raise ValidationError({"archive": "模型限制方式备份无效"})
         ModelAccessConfig.objects.update_or_create(pk=1, defaults=model_config)
+        provider_config=payload.get('model_provider_config',{'providers':[],'routing':{},'revision':'initial'})
+        if not isinstance(provider_config,dict) or not re.fullmatch(r'initial|[a-f0-9]{32}',str(provider_config.get('revision',''))):
+            raise ValidationError({'archive':'模型服务备份无效'})
+        providers=validate_providers(provider_config.get('providers'),[],resolve_endpoints=False)
+        # Older archives may contain routing settings; restore their providers only.
+        ModelProviderConfig.objects.update_or_create(pk=1,defaults={'providers':providers,'routing':{},'revision':provider_config['revision']})
         LogEntry.objects.all().delete()
         Announcement.objects.all().delete()
         Token.objects.all().delete()

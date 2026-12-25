@@ -2,11 +2,33 @@
   <div class="workspace-page data-page users-page">
     <t-card :title="t('用户')" :subtitle="t('管理可访问系统的用户、账号池和模型权限')" :bordered="false">
       <template #actions>
+        <t-button variant="outline" @click="showUnifiedLimits">{{ t('统一限制') }}</t-button>
         <t-button theme="primary" @click="showAddDialog">
           <template #icon><t-icon name="add" /></template>
           {{ t('添加用户') }}
         </t-button>
       </template>
+      <div class="statistics-toolbar">
+        <t-select v-model="statisticsPeriod" :aria-label="t('统计周期')" @change="applyFilters">
+          <t-option value="total" :label="t('累计统计')" />
+          <t-option value="day" :label="t('按日统计')" />
+        </t-select>
+        <t-date-picker v-if="statisticsPeriod === 'day'" v-model="statisticsDate" format="YYYY-MM-DD"
+          value-type="YYYY-MM-DD" :allow-input="true" :aria-label="t('统计日期')" @change="applyFilters" />
+        <label class="daily-message-control">
+          <t-switch v-model="dailyMessageCount" :disabled="statisticsPeriod === 'day'"
+            role="switch" :aria-checked="dailyMessageCount" :aria-disabled="statisticsPeriod === 'day'"
+            :tabindex="statisticsPeriod === 'day' ? -1 : 0"
+            :aria-label="t('消息数每日归零')" @change="onDailyMessageToggle"
+            @keydown.space.prevent="toggleDailyMessagesFromKeyboard" @keydown.enter.prevent="toggleDailyMessagesFromKeyboard" />
+          <span>{{ t('消息数每日归零') }}</span>
+        </label>
+        <span class="statistics-period-note">{{ statisticsPeriod === 'day' ? t('按北京时间自然日统计；同一对话当天计一次') : dailyMessageCount ? t('对话数和模型消息为累计值；消息数按北京时间每日归零。') : t('显示全部累计对话和消息') }}</span>
+      </div>
+      <t-alert v-if="statisticsPeriod === 'day' || dailyMessageCount" class="statistics-notice" theme="info"
+        :message="t('每日明细从升级启用后开始记录，原有累计统计保留。')" />
+      <t-alert v-if="!statisticsAvailable" class="statistics-notice" theme="warning"
+        :message="t('统计服务暂不可用，当前统计值未能加载，请重试。')" />
       <div class="table-toolbar">
         <t-input v-model="query" clearable :placeholder="t('搜索用户名或备注')" @enter="applyFilters" />
         <t-select v-model="statusFilter" clearable :placeholder="t('全部状态')" @change="applyFilters">
@@ -22,6 +44,8 @@
         :data="tableData"
         :columns="labels(columns)"
         :loading="loading"
+        :sort="tableSort"
+        @sort-change="onSortChange"
         :pagination="pagination"
         @page-change="onPageChange"
         row-key="id"
@@ -42,7 +66,7 @@
         </template>
         <template #model_limit="{ row }">
           <t-tag :theme="row.model_isolation !== false ? 'success' : 'default'">
-            {{ row.model_isolation !== false ? t(modelMode === 'total' ? '总限制' : '分账号限制') : t('不隔离') }}
+            {{ row.unified_model_limits_configured ? t('统一限制') : row.model_isolation !== false ? t(modelMode === 'total' ? '总限制' : '分账号限制') : t('不隔离') }}
           </t-tag>
         </template>
         <template #force_chat_mode="{ row }">
@@ -153,10 +177,10 @@
         <t-form-item :label="t('Skills 隔离')" name="skills_isolation">
           <t-switch v-model="formData.skills_isolation" />
         </t-form-item>
-        <t-form-item :label="t('模型隔离')" name="model_isolation">
+        <t-form-item :label="t('旧版模型隔离')" name="model_isolation">
           <t-switch v-model="formData.model_isolation" />
           <template #help>
-            <span class="form-help">{{ t('仅限制普通 Chat 模型；Work 模型不参与隔离和频率限制') }}</span>
+            <span class="form-help">{{ t('仅控制旧版模型规则；新的总次数与单模型次数在统一限制中配置。') }}</span>
           </template>
         </t-form-item>
         <t-form-item :label="t('自动退出 Work')" name="force_chat_mode">
@@ -182,6 +206,9 @@
             v-model="formData.expired_date"
             format="YYYY-MM-DD"
             value-type="YYYY-MM-DD"
+            :presets="expiryPresets"
+            presets-placement="top"
+            :popup-props="{ overlayClassName: 'expiry-presets-popup' }"
             clearable
             :placeholder="t('留空则永久有效')"
           />
@@ -203,77 +230,7 @@
       </t-form>
     </t-dialog>
 
-    <t-dialog
-      :visible="modelDialogVisible"
-      :header="t('{0} 的模型频率与限制', [modelUser.username || ''])"
-      :confirm-btn="{ loading: modelSaving, disabled: modelLoading || !modelInventoryReady || (modelMode === 'account' && !modelAccountId) }"
-      width="1120px"
-      @confirm="saveModelPolicy"
-      @close="closeModelDialog"
-    >
-      <div class="capability-toolbar">
-        <div>
-          <div class="capability-label">{{ modelMode === 'total' ? t('总限制 · 按镜像用户汇总') : t('分账号限制') }}</div>
-          <div class="form-help">{{ modelMode === 'total' ? t('分批交错读取全部绑定账号的模型，同一模型 ID 共用一份次数；切换账号不会重置额度。') : t('模型清单由选定账号实时返回，次数按上游账号分别计算。') }} {{ t('各周期从首次发送起计算，次数填 0 表示不限频。') }}</div>
-        </div>
-        <t-select
-          v-if="modelMode === 'account'"
-          v-model="modelAccountId"
-          :loading="modelLoading"
-          :placeholder="t('请选择一个绑定账号')"
-          @change="loadModelPolicy"
-        >
-          <t-option
-            v-for="account in modelAccounts"
-            :key="account.id"
-            :value="account.id"
-            :label="account.label"
-          />
-        </t-select>
-      </div>
-      <div v-if="modelMode === 'total'" class="model-discovery-status">
-        <span>{{ t('模型读取进度') }} {{ modelProgress }} / {{ modelAccounts.length }}</span>
-        <t-button variant="text" :disabled="modelLoading" @click="loadTotalModels">{{ t('重新读取全部模型') }}</t-button>
-      </div>
-      <t-alert v-if="modelReadErrors.length" theme="warning" :message="t('部分账号模型读取失败，原规则未修改。请重新读取后保存。') + ' ' + modelReadErrors.join('；')" />
-      <t-alert
-        v-if="modelInventoryReady && !modelInitialized"
-        theme="info"
-        :message="t('首次配置时当前普通模型默认全部开启；以后官网新增模型默认关闭。Work 模型不受此策略影响。')"
-      />
-      <t-loading :loading="modelLoading">
-        <div v-if="modelItems.length" class="model-policy-list">
-          <div v-for="item in modelItems" :key="item.id" class="model-policy-row">
-            <t-checkbox v-model="item.enabled">
-              <span class="capability-item">
-                <strong>{{ item.name || item.id }}</strong>
-                <span>{{ item.id }}</span>
-              </span>
-            </t-checkbox>
-            <div class="model-rate-fields">
-              <label class="model-limit-field">
-                <span>{{ t('每') }}</span>
-                <t-input v-model="item.hour_window_hours" type="number" :min="1" :max="8760" :disabled="!item.enabled" />
-                <span>{{ t('小时') }}</span>
-                <t-input v-model="item.hour_limit" type="number" :min="0" :max="100000" :disabled="!item.enabled" />
-                <span>{{ t('次') }}</span>
-              </label>
-              <label class="model-limit-field">
-                <span>{{ t('每周') }}</span>
-                <t-input v-model="item.week_limit" type="number" :min="0" :max="100000" :disabled="!item.enabled" />
-                <span>{{ t('次') }}</span>
-              </label>
-              <label class="model-limit-field">
-                <span>{{ t('每月') }}</span>
-                <t-input v-model="item.month_limit" type="number" :min="0" :max="100000" :disabled="!item.enabled" />
-                <span>{{ t('次') }}</span>
-              </label>
-            </div>
-          </div>
-        </div>
-        <t-empty v-else :description="t('此账号没有可配置的普通模型')" />
-      </t-loading>
-    </t-dialog>
+    <UnifiedModelLimits v-model:visible="modelDialogVisible" :user-id="modelUserId" @saved="fetchData" />
 
     <t-dialog
       :visible="capabilityDialogVisible"
@@ -347,9 +304,18 @@
       @close="statisticsDialogVisible = false"
     >
       <t-loading :loading="statisticsLoading">
+        <div class="statistics-toolbar">
+          <t-select v-model="detailPeriod" :aria-label="t('统计周期')" @change="loadStatistics">
+            <t-option value="total" :label="t('累计统计')" />
+            <t-option value="day" :label="t('按日统计')" />
+          </t-select>
+          <t-date-picker v-if="detailPeriod === 'day'" v-model="detailDate" format="YYYY-MM-DD"
+            value-type="YYYY-MM-DD" :aria-label="t('统计日期')" @change="loadStatistics" />
+        </div>
+        <p v-if="detailPeriod === 'day'" class="statistics-period-note">{{ t('按北京时间自然日统计；同一对话当天计一次') }}</p>
         <div class="statistics-summary">
           <div class="statistics-card">
-            <span>{{ t('创建对话') }}</span>
+            <span>{{ detailPeriod === 'day' ? t('当日活跃对话') : t('创建对话') }}</span>
             <strong>{{ statisticsData.conversation_count }} {{ t('条') }}</strong>
           </div>
           <div class="statistics-card">
@@ -394,11 +360,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted, onBeforeUnmount, watch, h } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
+import type { TableSort } from 'tdesign-vue-next'
+import dayjs from 'dayjs'
 import request from '@/api/request'
 import PanelTabs from '@/components/PanelTabs.vue'
+import UnifiedModelLimits from './components/UnifiedModelLimits.vue'
 import { useWorkspaceCopy } from '@/pages/account/workspace-copy'
+import { useUserStore } from '@/store/user'
+import { nextUserTableSort, statisticsDay, nextStatisticsDayDelay } from './components/user-statistics'
 
 const { t, labels } = useWorkspaceCopy()
 
@@ -411,6 +382,26 @@ const tableData = ref<any[]>([])
 const carOptions = ref<any[]>([])
 const query = ref('')
 const statusFilter = ref('')
+const statisticsPeriod = ref<'total' | 'day'>('total')
+const statisticsDate = ref(statisticsDay())
+const dailyPreferenceKey = `mirror:user-statistics:${encodeURIComponent(useUserStore().username)}:daily-messages`
+const dailyMessageCount = ref(false)
+try { dailyMessageCount.value = localStorage.getItem(dailyPreferenceKey) === 'true' } catch { /* Storage can be disabled. */ }
+let messageRolloverTimer: ReturnType<typeof setTimeout> | undefined
+let displayedMessageDay = statisticsDay()
+const detailPeriod = ref<'total' | 'day'>('total')
+const detailDate = ref(statisticsDate.value)
+const statisticsAvailable = ref(true)
+const tableSort = ref<TableSort>({ sortBy: 'id', descending: true })
+const expiryPresets = computed(() => Object.fromEntries(
+  [30, 60, 90, 180, 365].map(days => [t('{0} 天', [days]), () => dayjs().add(days, 'day').toDate()]),
+))
+const addStatisticsPeriod = (params: URLSearchParams, period: 'total' | 'day', date: string) => {
+  params.set('statistics_period', period)
+  if (period === 'day') params.set('statistics_date', date || statisticsDate.value)
+}
+let listRequestVersion = 0
+let statisticsRequestVersion = 0
 const selectedRowKeys = ref<Array<number | string>>([])
 const revokingUserId = ref<number | string | null>(null)
 const capabilityDialogVisible = ref(false)
@@ -430,30 +421,10 @@ const capabilityMcpComplete = ref(true)
 const capabilitySkillsComplete = ref(true)
 const capabilityUser = reactive({ id: 0, username: '' })
 const modelDialogVisible = ref(false)
-const modelLoading = ref(false)
-const modelSaving = ref(false)
-const modelAccountId = ref<number | null>(null)
+const modelUserId = ref<number>()
 const modelMode = ref<'account' | 'total'>('account')
-const modelRevision = ref('')
-const modelProgress = ref(0)
-const modelReadErrors = ref<string[]>([])
-const modelInventoryReady = ref(false)
-const modelInventoryTokens = ref<string[]>([])
-let modelReadGeneration = 0
-const closeModelDialog = () => { modelReadGeneration++; modelDialogVisible.value = false }
-const modelAccounts = ref<Array<{ id: number; label: string }>>([])
-const modelItems = ref<Array<{
-  id: string
-  name: string
-  description?: string
-  enabled: boolean
-  hour_window_hours: number
-  hour_limit: number
-  week_limit: number
-  month_limit: number
-}>>([])
-const modelInitialized = ref(false)
-const modelUser = reactive({ id: 0, username: '' })
+const showModelDialog = (row: any) => { modelUserId.value = Number(row.id); modelDialogVisible.value = true }
+const showUnifiedLimits = () => { modelUserId.value = undefined; modelDialogVisible.value = true }
 const statisticsDialogVisible = ref(false)
 const statisticsLoading = ref(false)
 const statisticsUser = reactive({ id: 0, username: '' })
@@ -482,17 +453,17 @@ const pagination = reactive({
 
 const columns = [
   { colKey: 'row-select', type: 'multiple', width: 46 },
-  { colKey: 'id', title: 'ID', width: 80 },
-  { colKey: 'username', title: '用户名' },
-  { colKey: 'is_active', title: '状态', cell: 'is_active', width: 80 },
-  { colKey: 'allow_multiple_sessions', title: '登录会话', cell: 'allow_multiple_sessions', width: 100 },
-  { colKey: 'model_limit', title: '普通模型', cell: 'model_limit', width: 110 },
-  { colKey: 'force_chat_mode', title: 'Work 模式', cell: 'force_chat_mode', width: 110 },
-  { colKey: 'expired_date', title: '过期日期', cell: 'expired_date', width: 120 },
-  { colKey: 'conversation_count', title: '对话数', width: 90 },
-  { colKey: 'message_count', title: '消息数', width: 90 },
-  { colKey: 'model_message_counts', title: '模型消息', cell: 'model_message_counts', width: 230 },
-  { colKey: 'remark', title: '备注', ellipsis: true },
+  { colKey: 'id', sorter: true, title: 'ID', width: 80 },
+  { colKey: 'username', sorter: true, title: '用户名' },
+  { colKey: 'is_active', sorter: true, title: '状态', cell: 'is_active', width: 80 },
+  { colKey: 'allow_multiple_sessions', sorter: true, title: '登录会话', cell: 'allow_multiple_sessions', width: 100 },
+  { colKey: 'model_limit', sorter: true, title: '模型访问', cell: 'model_limit', width: 110 },
+  { colKey: 'force_chat_mode', sorter: true, title: 'Work 模式', cell: 'force_chat_mode', width: 110 },
+  { colKey: 'expired_date', title: () => sortableStatisticsTitle('expired_date', '过期日期'), cell: 'expired_date', width: 120 },
+  { colKey: 'conversation_count', title: () => sortableStatisticsTitle('conversation_count', '对话数'), width: 90 },
+  { colKey: 'message_count', title: () => sortableStatisticsTitle('message_count', dailyMessageCount.value && statisticsPeriod.value === 'total' ? '今日消息数' : '消息数'), width: 110 },
+  { colKey: 'model_message_counts', sorter: true, title: '模型消息', cell: 'model_message_counts', width: 230 },
+  { colKey: 'remark', sorter: true, title: '备注', ellipsis: true },
   { colKey: 'op', title: '操作', cell: 'op', width: 390 }
 ]
 
@@ -533,23 +504,87 @@ onMounted(() => {
   void request('/0x/user/model-limit-mode').then(data => { if (data) modelMode.value = data.mode })
   fetchData()
   fetchCarOptions()
+  document.addEventListener('visibilitychange', refreshDailyMessages)
+  window.addEventListener('focus', refreshDailyMessages)
+  scheduleMessageRollover()
 })
 
+onBeforeUnmount(() => {
+  if (messageRolloverTimer) clearTimeout(messageRolloverTimer)
+  document.removeEventListener('visibilitychange', refreshDailyMessages)
+  window.removeEventListener('focus', refreshDailyMessages)
+  listRequestVersion++
+})
+
+watch([dailyMessageCount, statisticsPeriod], scheduleMessageRollover)
+
+function scheduleMessageRollover() {
+  if (messageRolloverTimer) clearTimeout(messageRolloverTimer)
+  if (!dailyMessageCount.value || statisticsPeriod.value !== 'total') return
+  messageRolloverTimer = setTimeout(() => {
+    void fetchData()
+    scheduleMessageRollover()
+  }, nextStatisticsDayDelay())
+}
+
+function refreshDailyMessages() {
+  if (document.visibilityState !== 'visible') return
+  if (dailyMessageCount.value && statisticsPeriod.value === 'total' && displayedMessageDay !== statisticsDay()) void fetchData()
+  scheduleMessageRollover()
+}
+
+function onDailyMessageToggle() {
+  try { localStorage.setItem(dailyPreferenceKey, String(dailyMessageCount.value)) } catch { /* Keep the current view usable without storage. */ }
+  applyFilters()
+}
+
+function toggleDailyMessagesFromKeyboard() {
+  if (statisticsPeriod.value === 'day') return
+  dailyMessageCount.value = !dailyMessageCount.value
+  onDailyMessageToggle()
+}
+
+function sortableStatisticsTitle(field: string, label: string) {
+  const sort = Array.isArray(tableSort.value) ? tableSort.value[0] : tableSort.value
+  const active = sort?.sortBy === field
+  const next = nextUserTableSort(sort, field)
+  const action = next.descending ? t('点击降序排序') : t('点击升序排序')
+  return h('button', {
+    type: 'button', class: 'statistics-sort-button', title: action,
+    'aria-label': `${t(label)}，${action}`, 'aria-pressed': active,
+    onClick: () => onSortChange(nextUserTableSort(tableSort.value, field)),
+  }, [t(label), h('svg', { class: 'statistics-sort-arrows', width: 12, height: 16, viewBox: '0 0 12 16', fill: 'none', 'aria-hidden': 'true' }, [
+    h('path', { d: 'M3 6L6 3L9 6', class: active && !sort?.descending ? 'active' : '' }),
+    h('path', { d: 'M3 10L6 13L9 10', class: active && sort?.descending ? 'active' : '' }),
+  ])])
+}
+
 const fetchData = async () => {
+  const version = ++listRequestVersion
   loading.value = true
-  const params = new URLSearchParams({
-    page: String(pagination.current),
-    page_size: String(pagination.pageSize)
-  })
+  const params = new URLSearchParams({ page: String(pagination.current), page_size: String(pagination.pageSize) })
   if (query.value.trim()) params.set('q', query.value.trim())
   if (statusFilter.value) params.set('status', statusFilter.value)
-  const data = await request(`/0x/user?${params.toString()}`)
-  loading.value = false
-  
-  if (data) {
+  addStatisticsPeriod(params, statisticsPeriod.value, statisticsDate.value)
+  if (dailyMessageCount.value && statisticsPeriod.value === 'total') params.set('message_count_period', 'day')
+  const sort = Array.isArray(tableSort.value) ? tableSort.value[0] : tableSort.value
+  if (sort?.sortBy) params.set('ordering', `${sort.descending ? '-' : ''}${sort.sortBy}`)
+  try {
+    const data = await request(`/0x/user?${params.toString()}`)
+    if (version !== listRequestVersion || !data) return
     tableData.value = data.results || []
     pagination.total = data.count || 0
+    statisticsAvailable.value = data.statistics_available !== false
+    displayedMessageDay = data.message_count_date || statisticsDay()
+  } finally {
+    if (version === listRequestVersion) loading.value = false
   }
+}
+
+const onSortChange = (sort: TableSort) => {
+  tableSort.value = sort
+  pagination.current = 1
+  void fetchData()
 }
 
 const fetchCarOptions = async () => {
@@ -756,142 +791,33 @@ const saveCapabilities = async () => {
   }
 }
 
-const applyModelPolicyData = (data: any) => {
-  modelAccounts.value = data?.accounts || modelAccounts.value
-  modelItems.value = (data?.models || []).map((item: any) => ({
-    ...item,
-    enabled: Boolean(item.enabled),
-    hour_window_hours: Math.max(1, Number(item.hour_window_hours || 1)),
-    hour_limit: Math.max(0, Number(item.hour_limit || item.hourly_limit || 0)),
-    week_limit: Math.max(0, Number(item.week_limit || 0)),
-    month_limit: Math.max(0, Number(item.month_limit || 0)),
-  }))
-  modelInitialized.value = Boolean(data?.initialized)
-}
-
-const loadModelPolicy = async () => {
-  if (!modelAccountId.value) return
-  const generation = ++modelReadGeneration
-  modelInventoryReady.value = false
-  modelLoading.value = true
-  try {
-    const data = await request(`/0x/user/${modelUser.id}/model-policy?account_id=${modelAccountId.value}&revision=${modelRevision.value}`)
-    if (generation !== modelReadGeneration) return
-    if (data && data.mode === modelMode.value && data.revision === modelRevision.value) {
-      applyModelPolicyData(data)
-      modelInventoryReady.value = true
-    }
-  } finally {
-    if (generation === modelReadGeneration) modelLoading.value = false
-  }
-}
-
-const loadTotalModels = async () => {
-  const generation = ++modelReadGeneration
-  const userId = modelUser.id
-  const revision = modelRevision.value
-  modelLoading.value = true
-  modelInventoryReady.value = false
-  modelReadErrors.value = []
-  modelProgress.value = 0
-  modelInventoryTokens.value = []
-  modelItems.value = []
-  const merged = new Map<string, any>()
-  const accounts = [...modelAccounts.value]
-  // Two requests per batch, with staggered starts; never fan out over every account.
-  for (let index = 0; index < accounts.length; index += 2) {
-    if (generation !== modelReadGeneration) return
-    await Promise.all(accounts.slice(index, index + 2).map(async (account, slot) => {
-      if (slot) await new Promise(resolve => setTimeout(resolve, 350 + Math.random() * 200))
-      if (generation !== modelReadGeneration) return
-      const data = await request(`/0x/user/${userId}/model-policy?account_id=${account.id}&revision=${revision}`)
-      if (generation !== modelReadGeneration) return
-      if (!data || data.mode !== 'total' || data.revision !== revision || !data.inventory_token) {
-        modelReadErrors.value.push(account.label)
-      } else {
-        modelInventoryTokens.value.push(data.inventory_token)
-        for (const item of data.models || []) if (!merged.has(item.id)) merged.set(item.id, item)
-        applyModelPolicyData({ ...data, models: [...merged.values()] })
-      }
-      modelProgress.value++
-    }))
-    if (index + 2 < accounts.length) await new Promise(resolve => setTimeout(resolve, 250))
-  }
-  if (generation !== modelReadGeneration) return
-  modelInventoryReady.value = accounts.length > 0 && modelReadErrors.value.length === 0
-  modelLoading.value = false
-}
-
-const showModelDialog = async (row: any) => {
-  const generation = ++modelReadGeneration
-  modelUser.id = Number(row.id)
-  modelUser.username = row.username
-  modelAccountId.value = null
-  modelAccounts.value = []
-  modelItems.value = []
-  modelInventoryReady.value = false
-  modelReadErrors.value = []
-  modelDialogVisible.value = true
-  modelLoading.value = true
-  const data = await request(`/0x/user/${row.id}/model-policy`)
-  if (generation !== modelReadGeneration) return
-  modelLoading.value = false
-  if (!data) return
-  modelMode.value = data.mode || 'account'
-  modelRevision.value = data.revision
-  applyModelPolicyData(data)
-  if (modelMode.value === 'total') await loadTotalModels()
-  else {
-    modelAccountId.value = modelAccounts.value[0]?.id ?? null
-    if (modelAccountId.value) await loadModelPolicy()
-  }
-}
-
-const saveModelPolicy = async () => {
-  if (!modelInventoryReady.value || modelLoading.value) return
-  modelSaving.value = true
-  try {
-    const enabled = modelItems.value.filter(item => item.enabled)
-    const data = await request(`/0x/user/${modelUser.id}/model-policy`, 'POST', {
-      ...(modelMode.value === 'account' ? { account_id: modelAccountId.value } : {}),
-      mode: modelMode.value,
-      revision: modelRevision.value,
-      inventory_tokens: modelInventoryTokens.value,
-      model_allowed_ids: enabled.map(item => item.id),
-      model_rate_limits: Object.fromEntries(enabled.map(item => [item.id, {
-        hour_window_hours: Math.max(1, Number(item.hour_window_hours || 1)),
-        hour_limit: Math.max(0, Number(item.hour_limit || 0)),
-        week_limit: Math.max(0, Number(item.week_limit || 0)),
-        month_limit: Math.max(0, Number(item.month_limit || 0)),
-      }])),
-    })
-    if (data) {
-      MessagePlugin.success(data.message || t('普通模型权限与频率限制已保存'))
-      closeModelDialog()
-      await fetchData()
-    }
-  } finally {
-    modelSaving.value = false
-  }
-}
-
 const loadStatistics = async () => {
+  const version = ++statisticsRequestVersion
+  const userId = statisticsUser.id
+  const params = new URLSearchParams()
+  addStatisticsPeriod(params, detailPeriod.value, detailDate.value)
   statisticsLoading.value = true
-  const data = await request(`/0x/user/conversation-statistics/${statisticsUser.id}`)
-  statisticsLoading.value = false
-  if (!data) return
-  Object.assign(statisticsData, {
-    conversation_count: Number(data.conversation_count || 0),
-    message_count: Number(data.message_count || 0),
-    model_message_counts: data.model_message_counts || {},
-    conversations: data.conversations || [],
-    title_visible: Boolean(data.title_visible),
-  })
+  try {
+    const data = await request(`/0x/user/conversation-statistics/${userId}?${params}`)
+    if (version !== statisticsRequestVersion || userId !== statisticsUser.id || !data) return
+    Object.assign(statisticsData, {
+      conversation_count: Number(data.conversation_count || 0),
+      message_count: Number(data.message_count || 0),
+      model_message_counts: data.model_message_counts || {},
+      conversations: data.conversations || [],
+      title_visible: Boolean(data.title_visible),
+    })
+  } finally {
+    if (version === statisticsRequestVersion) statisticsLoading.value = false
+  }
 }
 
 const showStatisticsDialog = async (row: any) => {
   statisticsUser.id = Number(row.id)
   statisticsUser.username = row.username
+  detailPeriod.value = statisticsPeriod.value
+  detailDate.value = statisticsDate.value
+  Object.assign(statisticsData, { conversation_count: 0, message_count: 0, model_message_counts: {}, conversations: [], title_visible: false })
   statisticsDialogVisible.value = true
   await loadStatistics()
 }
@@ -927,6 +853,19 @@ const batchAction = async (action: 'activate' | 'deactivate') => {
 </script>
 
 <style scoped>
+.users-page :deep(.t-table th) { white-space: nowrap; }
+.statistics-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.statistics-toolbar :deep(.t-select__wrap) { width: 140px; }
+.statistics-toolbar :deep(.t-date-picker) { width: 176px; }
+.statistics-period-note { color: var(--app-text-muted); font-size: 12px; }
+.daily-message-control { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--app-text); cursor: pointer; }
+.users-page :deep(.statistics-sort-button) { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: inherit; white-space: nowrap; cursor: pointer; }
+.users-page :deep(.statistics-sort-button:focus-visible) { outline: 2px solid var(--app-action); outline-offset: 4px; border-radius: 2px; }
+.users-page :deep(.statistics-sort-arrows) { flex: none; }
+.users-page :deep(.statistics-sort-arrows path) { stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: .35; }
+.users-page :deep(.statistics-sort-arrows path.active) { opacity: 1; stroke-width: 2; }
+.statistics-notice { margin-bottom: 16px; }
+
 .text-gray {
   color: var(--app-text-muted);
 }
@@ -1141,4 +1080,16 @@ const batchAction = async (action: 'activate' | 'deactivate') => {
     grid-template-columns: 1fr;
   }
 }
+</style>
+
+<style>
+/* Keep the existing picker; place its native preset buttons between navigation and weekdays. */
+.expiry-presets-popup .t-date-picker__panel { display: grid; grid-template-columns: minmax(0, 1fr); }
+.expiry-presets-popup .t-date-picker__panel-content,
+.expiry-presets-popup .t-date-picker__panel-date { display: contents; }
+.expiry-presets-popup .t-date-picker__header { grid-row: 1; }
+.expiry-presets-popup .t-date-picker__footer { grid-row: 2; border: 0; padding: 4px 12px 8px; }
+.expiry-presets-popup .t-date-picker__table { grid-row: 3; }
+.expiry-presets-popup .t-date-picker__presets { display: flex; gap: 4px; flex-wrap: wrap; }
+.expiry-presets-popup .t-date-picker__presets .t-button { margin: 0; padding: 0 6px; font-size: 12px; }
 </style>

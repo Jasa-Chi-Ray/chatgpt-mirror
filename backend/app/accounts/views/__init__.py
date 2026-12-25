@@ -1,7 +1,7 @@
 import time
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, F
 from django.utils import timezone
 from django.middleware.csrf import get_token, rotate_token
 from rest_framework import generics
@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 
 from app.accounts.models import User, VisitLog, PendingLogin, VisitorSession, LoginSession
 from app.accounts.session_authority import (
-    gateway_authorization, capability_aliases, account_model_policies_by_username,
+    gateway_authorization, capability_aliases, account_model_policies_by_username, legacy_model_blocklist,
 )
 from app.accounts.serializers import ShowVisitLogModelSerializer, AddUserAccountSerializer, UserBindChatGPTSerializer, \
     ShowUserAccountModelSerializer, BatchModelLimitSerializer, BatchUserActionSerializer, ChangePasswordSerializer
@@ -27,6 +27,7 @@ from app.settings import ADMIN_USERNAME
 from app.utils import get_request_subject, req_gateway
 from app.accounts.target_security import managed_write, managed_targets, require_manage_user, save_managed_user
 from app.accounts.views.login import issue_user_token
+from app.accounts.statistics import statistics_period, message_count_period
 
 
 def revoke_user_sessions(user, *, require_gateway=False):
@@ -79,7 +80,7 @@ def get_request_subject_from_user(user):
 
 
 def normalized_model_limits(user):
-    return [item for item in (user.model_limit or []) if isinstance(item, str)]
+    return legacy_model_blocklist(user)
 
 
 class GetMirrorToken(APIView):
@@ -159,6 +160,8 @@ class BatchModelLimit(APIView):
         serializer.is_valid(raise_exception=True)
         with managed_write(request.user) as actor:
             for user in managed_targets(actor, serializer.data["user_id_list"]):
+                if isinstance((user.unified_model_limits or {}).get("models"), list):
+                    raise ValidationError("该用户已启用统一单模型规则，请在统一限制中修改")
                 user.model_limit = serializer.data["model_limit"]
                 user.save(update_fields=["model_limit"])
             return Response({"message": "更新成功"})
@@ -232,6 +235,16 @@ class UserAccountView(generics.ListCreateAPIView):
     permission_classes = (IsAuthenticated, IsAdminUser)
 
     def get(self, request, *args, **kwargs):
+        period_payload, period_meta = statistics_period(request.query_params)
+        message_payload, message_meta = message_count_period(request.query_params, period_payload, period_meta)
+        ordering = request.query_params.get("ordering") or "-id"
+        field = ordering.removeprefix("-")
+        reverse = ordering.startswith("-")
+        db_fields = {"id", "username", "is_active", "expired_date", "remark"}
+        computed_fields = {"allow_multiple_sessions", "model_limit", "force_chat_mode",
+                           "conversation_count", "message_count", "model_message_counts"}
+        if field not in db_fields | computed_fields:
+            raise ValidationError("排序字段无效")
         queryset = User.objects.order_by("-id").all()
         query = str(request.query_params.get("q") or "").strip()
         if query:
@@ -239,29 +252,87 @@ class UserAccountView(generics.ListCreateAPIView):
         status = request.query_params.get("status")
         if status in ("active", "inactive"):
             queryset = queryset.filter(is_active=status == "active")
+        base_statistics = None
+        message_statistics = None
+        statistics_available = True
+        stats_fields = {"conversation_count", "message_count", "model_message_counts"}
+
+        def load_statistics(names, payload):
+            nonlocal statistics_available
+            try:
+                result = req_gateway("post", "/api/conversation-statistics", json={
+                    "user_name_list": names, **payload,
+                })
+                if not isinstance(result, dict):
+                    raise ValidationError("统计响应无效")
+                normalized = {}
+                for name in names:
+                    stats = result.get(name, {})
+                    if not isinstance(stats, dict):
+                        raise ValidationError("统计响应无效")
+                    models = stats.get("model_message_counts", {})
+                    counts = [stats.get("conversation_count", 0), stats.get("message_count", 0)]
+                    if (not isinstance(models, dict) or any(not isinstance(value, int) or isinstance(value, bool) or value < 0
+                                                          for value in [*counts, *models.values()])):
+                        raise ValidationError("统计响应无效")
+                    normalized[name] = {"conversation_count": counts[0], "message_count": counts[1],
+                                        "model_message_counts": models}
+                return normalized
+            except ValidationError:
+                statistics_available = False
+                return {}
+
+        if field in computed_fields:
+            queryset = list(queryset)
+            if field in stats_fields:
+                sorting_payload = message_payload if field == "message_count" else period_payload
+                sorting_statistics = load_statistics([user.username for user in queryset], sorting_payload)
+                if sorting_payload == period_payload:
+                    base_statistics = sorting_statistics
+                if sorting_payload == message_payload:
+                    message_statistics = sorting_statistics
+            def sort_value(user):
+                if field in stats_fields:
+                    stats = sorting_statistics.get(user.username, {})
+                    if field == "model_message_counts":
+                        return sum(int(value or 0) for value in (stats.get(field) or {}).values())
+                    return int(stats.get(field) or 0)
+                if field == "allow_multiple_sessions":
+                    return bool(user.allow_multiple_sessions and not (user.is_staff or user.is_superuser or user.username == ADMIN_USERNAME))
+                if field == "model_limit":
+                    return user.model_isolation is not False
+                return user.force_chat_mode is not False
+            # Stable ties retain the existing newest-user-first order across pages.
+            queryset.sort(key=sort_value, reverse=reverse)
+        else:
+            expression = F(field).desc(nulls_last=True) if reverse else F(field).asc(nulls_last=True)
+            queryset = queryset.order_by(expression, "-id")
         pg = DefaultPageNumberPagination()
         pg.page_size_query_param = "page_size"
         page_accounts = pg.paginate_queryset(queryset, request=request)
         username_list = [i.username for i in page_accounts]
         try:
             use_count_dict = req_gateway("post", "/api/get-user-use-count", json={"username_list": username_list})
-        except:
-            use_count_dict = {}
-        try:
-            conversation_stats_dict = req_gateway(
-                "post",
-                "/api/conversation-statistics",
-                json={"user_name_list": username_list},
-            )
         except ValidationError:
-            conversation_stats_dict = {}
+            use_count_dict = {}
+        if base_statistics is None:
+            base_statistics = load_statistics(username_list, period_payload)
+        if message_payload == period_payload:
+            message_statistics = base_statistics
+        elif message_statistics is None:
+            message_statistics = load_statistics(username_list, message_payload)
+        conversation_stats_dict = {
+            name: {**base_statistics.get(name, {}),
+                   "message_count": message_statistics.get(name, {}).get("message_count", 0)}
+            for name in username_list
+        }
         serializer = ShowUserAccountModelSerializer(
-            instance=page_accounts,
-            use_count_dict=use_count_dict,
-            conversation_stats_dict=conversation_stats_dict,
-            many=True,
+            instance=page_accounts, use_count_dict=use_count_dict,
+            conversation_stats_dict=conversation_stats_dict, many=True,
         )
-        return pg.get_paginated_response(serializer.data)
+        response = pg.get_paginated_response(serializer.data)
+        response.data.update(period_meta, **message_meta, statistics_available=statistics_available)
+        return response
 
     def post(self, request, *args, **kwargs):
         # 添加或更新用户
@@ -276,6 +347,9 @@ class UserAccountView(generics.ListCreateAPIView):
             created = user is None
             if user is not None:
                 require_manage_user(actor,user,destructive=not data["is_active"] or bool(data.get("expired_date",user.expired_date) and data.get("expired_date",user.expired_date)<=timezone.localdate()))
+                if (isinstance((user.unified_model_limits or {}).get("models"), list)
+                        and "model_limit" in request.data and data["model_limit"] != user.model_limit):
+                    raise ValidationError("该用户已启用统一单模型规则，请在统一限制中修改")
             if created:
                 from app.accounts.names import ensure_username_available
                 ensure_username_available(data['username'])
@@ -294,7 +368,8 @@ class UserAccountView(generics.ListCreateAPIView):
     
             user.gptcar_list = data["gptcar_list"]
             user.is_active = data["is_active"]
-            user.model_limit = data["model_limit"]
+            if created or "model_limit" in request.data:
+                user.model_limit = data["model_limit"]
             user.isolated_session = data["isolated_session"]
             if "allow_multiple_sessions" in data:
                 user.allow_multiple_sessions = data["allow_multiple_sessions"]
@@ -581,11 +656,12 @@ class UserConversationStatisticsView(APIView):
         return user
 
     def get(self, request, user_id):
+        period_payload, period_meta = statistics_period(request.query_params)
         user = self.get_user(user_id)
         result = req_gateway(
             "post",
             "/api/conversation-statistics",
-            json={"user_name": user.username},
+            json={"user_name": user.username, **period_payload},
         )
         title_visible = bool(user.allow_admin_view_conversation_titles)
         conversations = []
@@ -603,6 +679,7 @@ class UserConversationStatisticsView(APIView):
             })
         result["conversations"] = conversations
         result["title_visible"] = title_visible
+        result.update(period_meta)
         return Response(result)
 
     def delete(self, request, user_id):

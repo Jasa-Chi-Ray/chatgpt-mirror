@@ -12,7 +12,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from app.accounts.session_authority import gateway_authorization, capability_aliases, account_model_policy
+from app.accounts.session_authority import gateway_authorization, capability_aliases, account_model_policy, legacy_model_blocklist
 from app.accounts.session_authority import digest
 from app.accounts.views.announcements import active_login_block_for
 from app.chatgpt.models import ChatgptAccount
@@ -43,7 +43,7 @@ def login_policy(request):
         "skills_isolation": user.skills_isolation and user.capability_policy_initialized,
         "mcp_allowed_ids": capability_aliases(user, "mcp_allowlist"),
         "skills_allowed_ids": capability_aliases(user, "skills_allowlist"),
-        "limits": [item for item in (user.model_limit or []) if isinstance(item, str)],
+        "limits": legacy_model_blocklist(user),
         # Like account_model_policy(), an account without a configured model
         # policy uses the upstream model list. An empty allowlist with isolation
         # enabled would otherwise prevent every newly connected account chatting.

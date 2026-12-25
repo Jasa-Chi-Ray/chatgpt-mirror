@@ -34,6 +34,7 @@ class User(AbstractUser):
     mcp_allowlist = models.JSONField(default=list)
     skills_allowlist = models.JSONField(default=list)
     model_policies = models.JSONField(default=list)
+    unified_model_limits = models.JSONField(default=dict)
     gptcar_list = models.JSONField(default=list)
     expired_date = models.DateField(blank=True, null=True, verbose_name="过期日期")
     daily_quota = models.PositiveIntegerField(default=0, verbose_name="每日配额")
@@ -113,6 +114,13 @@ class VisitorSession(models.Model):
     sid = models.CharField(max_length=32, primary_key=True)
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     expires_at = models.DateTimeField(db_index=True)
+
+
+class ModelProviderConfig(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    providers = EncryptedJSONField(default=list)
+    routing = models.JSONField(default=dict)
+    revision = models.CharField(max_length=64, default="initial")
 
 
 class GatewayRevocation(models.Model):

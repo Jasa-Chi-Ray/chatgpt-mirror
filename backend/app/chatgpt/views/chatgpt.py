@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from app.chatgpt.models import ChatgptAccount, ChatgptCar
+from app.chatgpt.usage_monitor import public_usage
 from app.chatgpt.serializers import ShowChatgptTokenSerializer, AddChatgptTokenSerializer, ChatGPTLoginSerializer, \
     UpdateChatgptInfoSerializer, DeleteChatgptAccountSerializer, CheckChatgptTokenExpirySerializer, \
     RefreshChatgptTokenSerializer, ResetChatgptLoginCountSerializer
@@ -16,7 +17,7 @@ from app.page import DefaultPageNumberPagination
 from app.settings import CHATGPT_GATEWAY_URL
 from app.utils import get_request_subject, save_visit_log, req_gateway
 from app.accounts.models import User
-from app.accounts.session_authority import gateway_authorization, capability_aliases, account_model_policy
+from app.accounts.session_authority import gateway_authorization, capability_aliases, account_model_policy, legacy_model_blocklist
 from app.accounts.views.announcements import active_login_block_for
 from app.chatgpt.views.web_login import apply_web_credentials, refresh_pool_credentials
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -296,7 +297,7 @@ class ChatGPTLoginView(APIView):
             if not candidates:
                 raise ValidationError("账号池中没有可用上游账号")
             def load_key(item):
-                used = (item.usage_snapshot or {}).get("used_percent")
+                used = public_usage(item).get("used_percent")
                 fresh = item.usage_checked_at and int(time.time()) - item.usage_checked_at <= 7200
                 return (used if fresh and isinstance(used, (int, float)) else 50, item.login_count, item.id)
             chatgpt = min(candidates, key=load_key)
@@ -322,9 +323,7 @@ class ChatGPTLoginView(APIView):
             "skills_isolation": request.user.skills_isolation and request.user.capability_policy_initialized,
             "mcp_allowed_ids": capability_aliases(request.user, "mcp_allowlist"),
             "skills_allowed_ids": capability_aliases(request.user, "skills_allowlist"),
-            "limits": [
-                item for item in (request.user.model_limit or []) if isinstance(item, str)
-            ],
+            "limits": legacy_model_blocklist(request.user),
             "proxy_node_id": chatgpt.proxy_node_id,
             "daily_quota": request.user.daily_quota,
             "monthly_quota": request.user.monthly_quota,

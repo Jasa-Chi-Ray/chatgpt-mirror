@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app/backend
 
 COPY backend/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN PIP_NO_CACHE_DIR=1 pip install --no-cache-dir -r requirements.txt \
+    && python -c "import shutil; shutil.rmtree('/root/.cache/pip', ignore_errors=True)"
 
 COPY backend/ ./
 

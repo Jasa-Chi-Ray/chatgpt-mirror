@@ -5,16 +5,6 @@ function hasChatGPTSession(): boolean {
   return false
 }
 
-function clearAccessibleCookies(): void {
-  const cookies = document.cookie.split(';')
-  for (const entry of cookies) {
-    const [rawName] = entry.split('=', 1)
-    const name = rawName?.trim()
-    if (!name) continue
-    document.cookie = `${name}=; Path=/; Max-Age=0`
-  }
-}
-
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
@@ -96,6 +86,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '访问与安全', requiresAdmin: true }
       },
       {
+        path: 'models',
+        name: 'ModelProviders',
+        component: () => import('@/pages/account/models.vue'),
+        meta: { title: '第三方模型添加', requiresAdmin: true }
+      },
+      {
         path: 'political-moderation',
         name: 'PoliticalModeration',
         component: () => import('@/pages/account/political-moderation.vue'),
@@ -168,9 +164,7 @@ router.beforeEach(async (to, _from, next) => {
     return
   }
   if (to.meta.requiresAdmin && (!authenticated || !userStore.isAdmin)) {
-    clearAccessibleCookies()
-    window.location.replace('/admin#/')
-    next(false)
+    next({ name: authenticated ? 'LoginChatgpt' : 'Login', replace: true })
     return
   }
   

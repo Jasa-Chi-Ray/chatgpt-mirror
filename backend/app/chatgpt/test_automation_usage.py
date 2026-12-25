@@ -89,8 +89,52 @@ class AutomationLifecycleTests(TestCase):
         self.user.delete()
         self.assertFalse(ChatgptAccount.objects.filter(pk=account.pk).exists())
 
+    def test_smart_assignment_uses_shared_allowance_from_legacy_snapshots(self):
+        now=int(time.time())
+        self.account(automation_owner=self.user,access_token_valid=True,usage_checked_at=now,
+            usage_snapshot={"used_percent":100,"remaining_percent":0,"state":"full", "windows":[
+                {"name":"overall","window":"primary_window","used_percent":20},
+                {"name":"separate-model","window":"primary_window","used_percent":100}]})
+        ChatgptAccount.objects.create(chatgpt_username="other@example.test",access_token="other",created_time=1,updated_time=1,
+            automation_owner=self.user,access_token_valid=True,usage_checked_at=now,usage_snapshot={"used_percent":70})
+        with patch("app.chatgpt.views.chatgpt.req_gateway",return_value={"url":"/test"}) as gateway, \
+             patch("app.chatgpt.views.chatgpt.save_visit_log"):
+            response=self.client.post("/0x/chatgpt/login",{"login_mode":"api"},format="json")
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(gateway.call_args.kwargs["json"]["access_token"],"old")
+
 
 class UsageScheduleTests(TestCase):
+    def test_separate_model_and_feature_caps_do_not_exhaust_shared_allowance(self):
+        data={"rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":18000},
+                            "secondary_window":{"used_percent":40,"limit_window_seconds":604800}},
+              "additional_rate_limits":[{"limit_name":"special-model","rate_limit":{"limit_reached":True,"primary_window":{"used_percent":100}}}],
+              "model_usage":{"special-model":{"available":False}}}
+        result=normalize_usage(data)
+        self.assertEqual(result["remaining_percent"],60)
+        self.assertEqual(result["state"],"idle")
+        self.assertTrue(any(w["name"]=="special-model" and w["used_percent"]==100 for w in result["windows"]))
+        account=ChatgptAccount.objects.create(chatgpt_username="quota@example.test",access_token="fixture",created_time=1,updated_time=1,
+            usage_snapshot={**result,"used_percent":100,"remaining_percent":0,"state":"full"})
+        public=public_usage(account)
+        self.assertEqual(public["remaining_percent"],60)
+        self.assertEqual(len(public["shared_windows"]),2)
+        self.assertNotIn("models",public)
+        self.assertNotIn("special-model",str(public))
+        self.assertIn("special-model",str(public_usage(account,True)))
+        account.refresh_from_db()
+        self.assertEqual(account.usage_snapshot["remaining_percent"],0)  # Reading never rewrites stored history.
+
+    def test_weekly_only_shared_cap_and_missing_shared_data_remain_distinct(self):
+        weekly=normalize_usage({"rate_limit":{"primary_window":{"used_percent":18,"limit_window_seconds":604800},"secondary_window":None}})
+        self.assertEqual(weekly["remaining_percent"],82)
+        self.assertEqual(weekly["windows"][0]["window_seconds"],604800)
+        unknown=normalize_usage({"additional_rate_limits":[{"name":"model","rate_limit":{"limit_reached":True}}]})
+        self.assertIsNone(unknown["remaining_percent"])
+        self.assertEqual(unknown["state"],"unknown")
+        exhausted=normalize_usage({"rate_limit":{"limit_reached":True}})
+        self.assertEqual(exhausted["remaining_percent"],0)
+
     def test_sanitized_upstream_percent_models_and_no_invented_quota(self):
         result=normalize_usage({"email":"private", "rate_limit":{"primary_window":{"used_percent":73,"reset_at":123}},"model_usage":{"gpt-test":{"available":False}}})
         self.assertEqual(result["state"],"busy");self.assertEqual(result["remaining_percent"],27)

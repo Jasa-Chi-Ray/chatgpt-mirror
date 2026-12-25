@@ -16,7 +16,7 @@ from app.utils import req_gateway
 POLICY_FIELDS = ("username", "password", "is_active", "expired_date", "gptcar_list", "model_limit",
                  "isolated_session", "allow_multiple_sessions", "mcp_isolation", "skills_isolation", "mcp_allowlist",
                  "skills_allowlist", "capability_policy_initialized", "force_chat_mode",
-                 "model_isolation", "model_policies",
+                 "model_isolation", "model_policies", "unified_model_limits",
                  "hide_chat_work_toggle", "hide_library", "hide_suggestions",
                  "daily_quota", "monthly_quota",
                  "is_staff", "is_superuser")

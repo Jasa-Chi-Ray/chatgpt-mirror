@@ -28,7 +28,8 @@ class ModelLimitModeView(APIView):
 
     def get(self, request):
         config = configuration()
-        affected = User.objects.exclude(model_policies=[]).count()
+        affected = sum(1 for user in User.objects.exclude(model_policies=[])
+                       if not isinstance((user.unified_model_limits or {}).get("models"), list))
         return Response({"mode": config.mode, "revision": config.revision,
                          "configured_users": affected, "can_change": request.user.is_superuser})
 
@@ -48,6 +49,8 @@ class ModelLimitModeView(APIView):
                 raise ValidationError("切换需要确认清理全部用户的模型访问及频率规则")
             cleared = 0
             for user in User.objects.select_for_update().filter(~Q(model_policies=[]) | ~Q(model_limit=[])).order_by("pk"):
+                if isinstance((user.unified_model_limits or {}).get("models"), list):
+                    continue
                 if not user.model_policies and not user.model_limit:
                     continue
                 user.model_policies = []
@@ -99,7 +102,7 @@ class UserModelPolicyView(APIView):
             if model_id and len(model_id) <= 200:
                 models.append({"id": model_id, "name": str(item.get("name") or model_id)[:120]})
         if not models:
-            raise ValidationError("该账号未返回普通模型，原有规则未修改")
+            raise ValidationError("该账号未返回模型，原有规则未修改")
         return models
 
     @staticmethod
@@ -149,6 +152,8 @@ class UserModelPolicyView(APIView):
         # Do not hold a database write lock during network discovery.
         user = self._user(user_id)
         initial = configuration()
+        if isinstance((user.unified_model_limits or {}).get("models"), list):
+            raise ValidationError("该用户已启用统一单模型规则，请在统一限制中修改")
         if initial.revision != "legacy" and ("mode" not in data or "revision" not in data):
             raise ValidationError("请刷新管理页面后配置模型限制")
         if data.get("mode", initial.mode) != initial.mode or data.get("revision", initial.revision) != initial.revision:
@@ -185,11 +190,14 @@ class UserModelPolicyView(APIView):
             limits = data["model_rate_limits"].get(item["id"], {})
             models.append({**item, "hour_window_hours": limits.get("hour_window_hours", 1),
                 "hour_limit": limits.get("hour_limit", hourly.get(item["id"], 0)),
+                "day_window_days": limits.get("day_window_days", 1), "day_limit": limits.get("day_limit", 0),
                 "week_limit": limits.get("week_limit", 0), "month_limit": limits.get("month_limit", 0)})
         with managed_write(request.user) as actor:
             current = configuration(lock=True)
             user = self._user(user_id)
             require_manage_user(actor, user)
+            if isinstance((user.unified_model_limits or {}).get("models"), list):
+                raise ValidationError("该用户已启用统一单模型规则，请在统一限制中修改")
             if current.mode != initial.mode or current.revision != initial.revision:
                 raise ValidationError("模型限制方式已变更，本次未保存，请重新读取")
             if {a.pk for a in self._accounts(user)} != {a.pk for a in accounts}:
@@ -200,4 +208,4 @@ class UserModelPolicyView(APIView):
                 user.model_policies = [p for p in user.model_policies or [] if isinstance(p, dict) and p.get("scope") != "total" and p.get("account_id") != account.pk]
                 user.model_policies.append({"account_id": account.pk, "chatgpt_username": account.chatgpt_username, "models": models})
             user.save(update_fields=["model_policies"])
-        return Response({"message": "普通模型权限与频率限制已保存，用户现有会话已撤销"})
+        return Response({"message": "模型权限与频率限制已保存，用户现有会话已撤销"})
