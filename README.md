@@ -357,6 +357,12 @@ chatgpt-mirror/
 
 </details>
 
+## 群组交流与联系方式
+
+https://t.me/+gzM_fz1VY9VmYjIx
+
+jasachiray@lisajessica.com
+
 ## Star 历史
 
 ![ChatGPT Mirror 在 GitHub 上的 Star 数量历史](./imageandvideo/star-history-20261215.png)
